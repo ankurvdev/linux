@@ -59,6 +59,29 @@
 	};
 };
 
+&adreno_gpu {
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&gpu_mem>;
+		firmware-name = "a540_zap.mdt";
+	};
+};
+
+&gpu_opp_table {
+	/*
+	 * VDD_GFX (pm8005 s1) has no CPR yet and stays at the 752 mV left by
+	 * the bootloader; downstream's open-loop ceiling at 257 MHz is 724 mV.
+	 * Keep the GPU at its lowest OPP until the rail is managed.
+	 */
+	/delete-node/ opp-710000097;
+	/delete-node/ opp-670000048;
+	/delete-node/ opp-596000097;
+	/delete-node/ opp-515000097;
+	/delete-node/ opp-414000000;
+	/delete-node/ opp-342000000;
+};
+
 &blsp1_uart3 {
 	status = "okay";
 
