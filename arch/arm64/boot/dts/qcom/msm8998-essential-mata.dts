@@ -70,16 +70,26 @@
 
 &gpu_opp_table {
 	/*
-	 * VDD_GFX (pm8005 s1) has no CPR yet and stays at the 752 mV left by
-	 * the bootloader; downstream's open-loop ceiling at 257 MHz is 724 mV.
-	 * Keep the GPU at its lowest OPP until the rail is managed.
+	 * VDD_GFX (pm8005_s1) has no CPR or mem-acc driver yet and is pinned at
+	 * 772 mV below: downstream's highest CPR ceiling for the 257 and 342 MHz
+	 * corners on any fuse row, i.e. within downstream's envelope for every
+	 * unit (this one's open-loop voltages are 652/660 mV). The faster corners
+	 * need more voltage and the GFX mem-acc switch, so they stay off.
 	 */
 	/delete-node/ opp-710000097;
 	/delete-node/ opp-670000048;
 	/delete-node/ opp-596000097;
 	/delete-node/ opp-515000097;
 	/delete-node/ opp-414000000;
-	/delete-node/ opp-342000000;
+
+	/* Downstream keeps VDD_MX at SVS or above at every GPU frequency */
+	opp-342000000 {
+		opp-level = <RPM_SMD_LEVEL_SVS>;
+	};
+
+	opp-257000000 {
+		opp-level = <RPM_SMD_LEVEL_SVS>;
+	};
 };
 
 &blsp1_uart3 {
@@ -249,8 +259,9 @@
 	vdd_s1-supply = <&vph_pwr>;
 
 	pm8005_s1: s1 { /* VDD_GFX supply */
-		regulator-min-microvolt = <524000>;
-		regulator-max-microvolt = <1100000>;
+		/* Fixed until GFX CPR exists; see &gpu_opp_table */
+		regulator-min-microvolt = <772000>;
+		regulator-max-microvolt = <772000>;
 		regulator-enable-ramp-delay = <500>;
 
 		/* Hack until we rig up the gpu consumer */
