@@ -94,6 +94,15 @@
 		};
 	};
 
+	/* Values from the downstream mata_3040mah battery profile */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <3040000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		constant-charge-current-max-microamp = <2500000>;
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -320,6 +329,12 @@
 		/* Hack until we rig up the gpu consumer */
 		regulator-always-on;
 	};
+};
+
+&pmi8998_charger {
+	monitored-battery = <&battery>;
+
+	status = "okay";
 };
 
 &pmi8998_wled {
