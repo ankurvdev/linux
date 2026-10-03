@@ -48,6 +48,25 @@
 			reg = <0 0x9d400000 0 0x2400000>;
 			no-map;
 		};
+		/*
+		 * Essential NV area: downstream (CONFIG_ESSENTIAL_NV) assigns it to
+		 * HLOS + modem before the MBA boots. qcom,rmtfs-mem is used only for
+		 * its identical SCM assignment; userspace rmtfs uses client 1 only.
+		 */
+		essential_nv_mem: memory@a0000000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0 0xa0000000 0 0x800000>;
+			no-map;
+
+			qcom,client-id = <2>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		essential_mem: memory@a0a00000 {
+			reg = <0 0xa0a00000 0 0x200000>;
+			no-map;
+		};
+
 		ramoops@a0800000 {
 			compatible = "ramoops";
 			reg = <0 0xa0800000 0 0x200000>;
