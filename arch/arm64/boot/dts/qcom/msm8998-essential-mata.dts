@@ -6,6 +6,9 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,wcd9335.h>
 #include "msm8998.dtsi"
 #include "pm8005.dtsi"
 #include "pm8998.dtsi"
@@ -22,6 +25,20 @@
 	aliases {
 		serial0 = &blsp2_uart1;
 		serial1 = &blsp1_uart3;
+	};
+
+	/*
+	 * WCD9335 MCLK: RPM DIV_CLK1 (9.6 MHz) out of PM8998 GPIO 13. Must be a child of the
+	 * root node (as on db820c): gpio-gate-clock is a platform driver, and children of
+	 * /clocks are not populated as platform devices.
+	 */
+	div1_mclk: divclk1 {
+		compatible = "gpio-gate-clock";
+		pinctrl-0 = <&audio_mclk_default>;
+		pinctrl-names = "default";
+		clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
+		#clock-cells = <0>;
+		enable-gpios = <&pm8998_gpios 13 GPIO_ACTIVE_HIGH>;
 	};
 
 	chosen {
@@ -123,6 +140,129 @@
 		constant-charge-current-max-microamp = <2500000>;
 	};
 
+	sound {
+		compatible = "qcom,msm8998-sndcard";
+		model = "Essential-PH-1";
+
+		pinctrl-0 = <&quat_mi2s_default>;
+		pinctrl-names = "default";
+
+		/*
+		 * Microphone biases as in the downstream (Essential) sound card.
+		 * MCLK also clocks the TX path and the microphone biases.
+		 */
+		audio-routing = "RX_BIAS", "MCLK",
+				"AIF1 CAP", "MCLK",
+				"AMIC2", "MIC BIAS2",
+				"DMIC0", "MIC BIAS4",
+				"DMIC1", "MIC BIAS4",
+				"DMIC2", "MIC BIAS1",
+				"DMIC3", "MIC BIAS3",
+				"DMIC4", "MIC BIAS2",
+				"DMIC5", "MIC BIAS1";
+
+		/* Front ends: PCM devices 0-3, in this order */
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		mm4-dai-link {
+			link-name = "MultiMedia4";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+			};
+		};
+
+		/* Loudspeaker: TFA9891 on quaternary MI2S */
+		speaker-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&speaker_amp>;
+			};
+		};
+
+		/* Earpiece (WCD9335 EAR) */
+		slim-dai-link {
+			link-name = "SLIM Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9335 AIF1_PB>;
+			};
+		};
+
+		/* Headphones (WCD9335 HPHL/HPHR) */
+		slim6-dai-link {
+			link-name = "SLIM6 Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_6_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9335 AIF4_PB>;
+			};
+		};
+
+		/* Microphones */
+		slimcap-dai-link {
+			link-name = "SLIM Capture";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9335 AIF1_CAP>;
+			};
+		};
+	};
+
 	/* Userspace on/off switch for the 5 V OTG output (host mode, unpowered devices) */
 	usb-vbus-output {
 		compatible = "regulator-output";
@@ -206,6 +346,19 @@
 	};
 };
 
+&blsp2_i2c3 {
+	status = "okay";
+
+	/* Loudspeaker amplifier */
+	speaker_amp: audio-codec@34 {
+		compatible = "nxp,tfa9891";
+		reg = <0x34>;
+		vddd-supply = <&vreg_s4a_1p8>;
+		sound-name-prefix = "Speaker";
+		#sound-dai-cells = <0>;
+	};
+};
+
 &blsp2_uart1 {
 	status = "okay";
 };
@@ -285,6 +438,10 @@
 	qcom,soft-start-us = <800>;
 };
 
+&lpass_q6_smmu {
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
@@ -334,6 +491,12 @@
 };
 
 &pm8998_gpios {
+	audio_mclk_default: audio-mclk-default-state {
+		pins = "gpio13";
+		function = "func2";
+		power-source = <0>;
+	};
+
 	vol_keys_default: vol-keys-default-state {
 		pins = "gpio6", "gpio10";
 		function = "normal";
@@ -393,6 +556,35 @@
 	qcom,enabled-strings = <0 1>;
 
 	status = "okay";
+};
+
+&q6afedai {
+	dai@22 {
+		reg = <QUATERNARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		direction = <Q6ASM_DAI_TX>;
+	};
 };
 
 &qusb2phy {
@@ -631,8 +823,65 @@
 	firmware-name = "slpi_v2.mdt";
 };
 
+&slim {
+	status = "okay";
+
+	slim@1 {
+		reg = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		tasha_ifd: tas-ifd@0,0 {
+			compatible = "slim217,1a0";
+			reg = <0 0>;
+		};
+
+		wcd9335: codec@1,0 {
+			compatible = "slim217,1a0";
+			reg = <1 0>;
+
+			/* The driver only looks up the "slimbus" clock */
+			clocks = <&div1_mclk>, <&rpmcc RPM_SMD_XO_CLK_SRC>;
+			clock-names = "mclk", "slimbus";
+
+			interrupts-extended = <&tlmm 54 IRQ_TYPE_LEVEL_HIGH>,
+					      <&tlmm 53 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "intr1", "intr2";
+			interrupt-controller;
+			#interrupt-cells = <1>;
+
+			reset-gpios = <&tlmm 64 GPIO_ACTIVE_LOW>;
+
+			pinctrl-0 = <&wcd_int_default &cdc_reset_n_default>;
+			pinctrl-names = "default";
+
+			slim-ifc-dev = <&tasha_ifd>;
+
+			vdd-buck-supply = <&vreg_s4a_1p8>;
+			vdd-buck-sido-supply = <&vreg_s4a_1p8>;
+			vdd-tx-supply = <&vreg_s4a_1p8>;
+			vdd-rx-supply = <&vreg_s4a_1p8>;
+			vdd-io-supply = <&vreg_s4a_1p8>;
+
+			#sound-dai-cells = <1>;
+		};
+	};
+};
+
+&slimbam {
+	status = "okay";
+};
+
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <81 4>;
+
+	cdc_reset_n_default: cdc-reset-n-default-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
 
 	mdp_vsync_te: mdp-vsync-te-state {
 		pins = "gpio10";
@@ -645,6 +894,21 @@
 		pins = "gpio94";
 		function = "gpio";
 		drive-strength = <8>;
+		bias-disable;
+	};
+
+	/* SCK, WS, DATA0 (to the TFA9891), DATA1 (from the TFA9891) */
+	quat_mi2s_default: quat-mi2s-default-state {
+		pins = "gpio58", "gpio59", "gpio60", "gpio61";
+		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	wcd_int_default: wcd-int-default-state {
+		pins = "gpio54";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 };
