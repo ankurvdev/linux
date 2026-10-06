@@ -116,6 +116,7 @@
 	/* Values from the downstream mata_3040mah battery profile */
 	battery: battery {
 		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <3040000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
@@ -372,6 +373,13 @@
 
 &pmi8998_charger {
 	monitored-battery = <&battery>;
+
+	status = "okay";
+};
+
+&pmi8998_fg {
+	monitored-battery = <&battery>;
+	power-supplies = <&pmi8998_charger>;
 
 	status = "okay";
 };
