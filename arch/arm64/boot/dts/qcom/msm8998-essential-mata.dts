@@ -27,16 +27,18 @@
 		serial1 = &blsp1_uart3;
 	};
 
-	clocks {
-		/* WCD9335 MCLK: RPM DIV_CLK1 (9.6 MHz) out of PM8998 GPIO 13 */
-		div1_mclk: divclk1 {
-			compatible = "gpio-gate-clock";
-			pinctrl-0 = <&audio_mclk_default>;
-			pinctrl-names = "default";
-			clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
-			#clock-cells = <0>;
-			enable-gpios = <&pm8998_gpios 13 GPIO_ACTIVE_HIGH>;
-		};
+	/*
+	 * WCD9335 MCLK: RPM DIV_CLK1 (9.6 MHz) out of PM8998 GPIO 13. Must be a child of the
+	 * root node (as on db820c): gpio-gate-clock is a platform driver, and children of
+	 * /clocks are not populated as platform devices.
+	 */
+	div1_mclk: divclk1 {
+		compatible = "gpio-gate-clock";
+		pinctrl-0 = <&audio_mclk_default>;
+		pinctrl-names = "default";
+		clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
+		#clock-cells = <0>;
+		enable-gpios = <&pm8998_gpios 13 GPIO_ACTIVE_HIGH>;
 	};
 
 	chosen {
