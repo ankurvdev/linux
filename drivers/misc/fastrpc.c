@@ -1628,8 +1628,15 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 
 	memlen = ALIGN(max(INIT_FILELEN_MAX, (int)init.filelen * 4),
 		       1024 * 1024);
-	err = fastrpc_buf_alloc(fl, fl->sctx->dev, memlen,
-				&imem);
+	/*
+	 * Without an SMMU stream (sid 0) the DSP accesses the init memory by
+	 * physical address, so it must come from the memory shared with the
+	 * DSP, as for the invoke buffers in fastrpc_get_args().
+	 */
+	if (fl->sctx->sid)
+		err = fastrpc_buf_alloc(fl, fl->sctx->dev, memlen, &imem);
+	else
+		err = fastrpc_remote_heap_alloc(fl, fl->sctx->dev, memlen, &imem);
 	if (err)
 		goto err_alloc;
 
