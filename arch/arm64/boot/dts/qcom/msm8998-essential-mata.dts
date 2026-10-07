@@ -92,6 +92,15 @@
 			record-size = <0x8000>;
 			ftrace-size = <0x20000>;
 		};
+
+		/* FastRPC buffers shared with the SLPI (no SMMU on its side) */
+		fastrpc_mem: fastrpc {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+			reusable;
+		};
 	};
 
 	smp2p-mpss {
@@ -821,6 +830,30 @@
 &remoteproc_slpi {
 	status = "okay";
 	firmware-name = "slpi_v2.mdt";
+
+	glink-edge {
+		/*
+		 * The touchscreen (QTC800S) is driven by the SLPI; userspace talks
+		 * to its touch code over FastRPC. Downstream (adsprpc.c) shares
+		 * SDSP buffers between HLOS and VMID 38, the SSC Q6 on MSM8998
+		 * (QCOM_SCM_VMID_SSC_Q6 = 5 is the SDM845 numbering).
+		 */
+		fastrpc {
+			compatible = "qcom,fastrpc";
+			qcom,glink-channels = "fastrpcglink-apps-dsp";
+			label = "sdsp";
+			qcom,non-secure-domain;
+			qcom,vmids = <QCOM_SCM_VMID_HLOS 38>;
+			memory-region = <&fastrpc_mem>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			compute-cb@0 {
+				compatible = "qcom,fastrpc-compute-cb";
+				reg = <0>;
+			};
+		};
+	};
 };
 
 &slim {
