@@ -659,6 +659,11 @@
 			compute-cb@0 {
 				compatible = "qcom,fastrpc-compute-cb";
 				reg = <0>;
+				/*
+				 * libadsprpc keeps more than one fd open (rpcmem,
+				 * capability queries); downstream allows any number
+				 */
+				qcom,nsessions = <4>;
 			};
 		};
 	};
