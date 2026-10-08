@@ -492,6 +492,8 @@
 		vreg_l6a_1p8: l6 {
 			regulator-min-microvolt = <1808000>;
 			regulator-max-microvolt = <1808000>;
+			/* touch controller (QTC800S, driven by the SLPI): digital supply */
+			regulator-always-on;
 		};
 
 		vreg_l7a_1p8: l7 {
@@ -601,6 +603,8 @@
 		vreg_l28_3p0: l28 {
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
+			/* touch controller (QTC800S, driven by the SLPI): analog supply */
+			regulator-always-on;
 		};
 
 		vreg_lvs1a_1p8: lvs1 {
