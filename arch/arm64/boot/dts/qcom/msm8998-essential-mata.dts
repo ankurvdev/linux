@@ -302,19 +302,25 @@
 
 &gpu_opp_table {
 	/*
-	 * VDD_GFX (pm8005_s1) has no CPR in mainline and is pinned at 832 mV.
+	 * VDD_GFX (pm8005_s1) has no CPR in mainline and is pinned at 968 mV.
 	 * Downstream's CPR keeps this unit (fuse rev 2) at or below its
-	 * open-loop voltages: 652/660/720/804 mV at 257/342/414/515 MHz, so
-	 * 832 mV leaves 28 mV of margin at 515 MHz, with mem-acc at the
-	 * 414 MHz+ setting. 832 mV is downstream's 414 MHz ceiling (fuse rev
-	 * 1-7), i.e. enough for any such unit up to 414 MHz; at 515 MHz the
-	 * ceiling is 916 mV. Downstream runs VDD_GFX up to 832 mV with VDD_MX
-	 * at SVS, so the SoC's MX levels (SVS, NOM at 515 MHz) still hold.
-	 * The faster OPPs need more voltage, so they stay off.
+	 * open-loop voltages: 652/660/720/804/868/924/956 mV at
+	 * 257/342/414/515/596/670/710 MHz, so 968 mV leaves 12 mV of margin
+	 * at 710 MHz, with mem-acc at the 414 MHz+ setting. 968 mV is
+	 * downstream's 596 MHz ceiling; it runs VDD_GFX above 832 mV only
+	 * with VDD_MX at NOM or higher, so vote at least NOM at every OPP.
 	 */
-	/delete-node/ opp-710000097;
-	/delete-node/ opp-670000048;
-	/delete-node/ opp-596000097;
+	opp-414000000 {
+		opp-level = <RPM_SMD_LEVEL_NOM>;
+	};
+
+	opp-342000000 {
+		opp-level = <RPM_SMD_LEVEL_NOM>;
+	};
+
+	opp-257000000 {
+		opp-level = <RPM_SMD_LEVEL_NOM>;
+	};
 };
 
 &blsp1_uart3 {
@@ -518,8 +524,8 @@
 
 	pm8005_s1: s1 { /* VDD_GFX supply */
 		/* Fixed until GFX CPR exists; see &gpu_opp_table */
-		regulator-min-microvolt = <832000>;
-		regulator-max-microvolt = <832000>;
+		regulator-min-microvolt = <968000>;
+		regulator-max-microvolt = <968000>;
 		regulator-enable-ramp-delay = <500>;
 
 		/* Hack until we rig up the gpu consumer */
