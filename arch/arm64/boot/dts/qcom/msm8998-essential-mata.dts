@@ -295,28 +295,25 @@
 	};
 };
 
+&gfx_mem_acc {
+	/* VDD_GFX is pinned above the 414 MHz corner, see &gpu_opp_table */
+	status = "okay";
+};
+
 &gpu_opp_table {
 	/*
-	 * VDD_GFX (pm8005_s1) has no CPR or mem-acc driver yet and is pinned at
-	 * 772 mV below: downstream's highest CPR ceiling for the 257 and 342 MHz
-	 * corners on any fuse row, i.e. within downstream's envelope for every
-	 * unit (this one's open-loop voltages are 652/660 mV). The faster corners
-	 * need more voltage and the GFX mem-acc switch, so they stay off.
+	 * VDD_GFX (pm8005_s1) has no CPR in mainline and is pinned at 772 mV.
+	 * Downstream's CPR keeps this unit (fuse rev 2) at or below its
+	 * open-loop voltages: 652/660/720 mV at 257/342/414 MHz, so 772 mV
+	 * leaves 52 mV of margin at 414 MHz, with mem-acc at the 414 MHz+
+	 * setting. (For any unit, downstream's ceilings at these corners are
+	 * 724/772/832 mV, 880 mV on fuse rev 0.) The faster OPPs need more
+	 * voltage, so they stay off.
 	 */
 	/delete-node/ opp-710000097;
 	/delete-node/ opp-670000048;
 	/delete-node/ opp-596000097;
 	/delete-node/ opp-515000097;
-	/delete-node/ opp-414000000;
-
-	/* Downstream keeps VDD_MX at SVS or above at every GPU frequency */
-	opp-342000000 {
-		opp-level = <RPM_SMD_LEVEL_SVS>;
-	};
-
-	opp-257000000 {
-		opp-level = <RPM_SMD_LEVEL_SVS>;
-	};
 };
 
 &blsp1_uart3 {
