@@ -46,10 +46,14 @@
 		#size-cells = <2>;
 		ranges;
 
-		framebuffer@9d400000 {
+		/*
+		 * The bootloader's 1440 px wide splash buffer; only columns
+		 * 64..1375 are visible on the glass.
+		 */
+		framebuffer@9d400100 {
 			compatible = "simple-framebuffer";
-			reg = <0 0x9d400000 0 (1440 * 2560 * 4)>;
-			width = <1440>;
+			reg = <0 (0x9d400000 + 64 * 4) 0 (1440 * 2560 * 4)>;
+			width = <1312>;
 			height = <2560>;
 			stride = <(1440 * 4)>;
 			format = "a8r8g8b8";
