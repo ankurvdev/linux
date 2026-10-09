@@ -3415,9 +3415,10 @@
 						};
 					};
 
-					service@9 {
+					q6mvm: service@9 {
 						compatible = "qcom,q6mvm";
 						reg = <APR_SVC_ADSP_MVM>;
+						#sound-dai-cells = <1>;
 						qcom,protection-domain = "avs/audio",
 									 "msm/adsp/audio_pd";
 					};
