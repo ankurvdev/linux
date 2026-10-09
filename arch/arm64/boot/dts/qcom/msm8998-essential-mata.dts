@@ -861,29 +861,6 @@
 	status = "okay";
 };
 
-/*
- * There is no CPU frequency driver for MSM8998 (OSM) yet, so both clusters stay
- * where the bootloader leaves them: Kryo 280 silver (cpu0-3) at ~1.55 GHz, gold
- * (cpu4-7) at its lowest step, ~0.3 GHz (measured with a chain of dependent
- * adds). Describe the resulting performance, so that the scheduler runs heavy
- * work on the silver cores instead of the nominally faster gold ones.
- */
-&cpu4 {
-	capacity-dmips-mhz = <295>;
-};
-
-&cpu5 {
-	capacity-dmips-mhz = <295>;
-};
-
-&cpu6 {
-	capacity-dmips-mhz = <295>;
-};
-
-&cpu7 {
-	capacity-dmips-mhz = <295>;
-};
-
 &remoteproc_mss {
 	status = "okay";
 };
