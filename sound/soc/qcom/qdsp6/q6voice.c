@@ -37,14 +37,18 @@
 #define VSS_IMVM_CMD_STOP_VOICE				0x00011192
 
 #define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
-#define VSS_IMVM_CMD_ATTACH_STREAM			0x0001123C
-#define VSS_IMVM_CMD_DETACH_STREAM			0x0001123D
+#define VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL		0x00011327
 #define VSS_IMVM_CMD_ATTACH_VOCPROC			0x0001123E
 #define VSS_IMVM_CMD_DETACH_VOCPROC			0x0001123F
 #define VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2	0x000112BF
 #define VSS_IVOCPROC_CMD_ENABLE				0x000100C6
 #define VSS_IVOCPROC_CMD_DISABLE			0x000110E1
 #define APRV2_IBASIC_CMD_DESTROY_SESSION		0x0001003C
+#define VSS_IVOLUME_CMD_SET_STEP			0x000112C2
+#define VSS_IVOLUME_CMD_MUTE_V2				0x0001138B
+
+#define VSS_IVOLUME_DIRECTION_TX			0
+#define VSS_IVOLUME_DIRECTION_RX			1
 
 #define VSS_IVOCPROC_DIRECTION_RX_TX			2
 #define VSS_IVOCPROC_PORT_ID_NONE			0xFFFF
@@ -68,7 +72,23 @@ struct vss_imvm_cmd_create_control_session {
 	char name[SESSION_NAME_LEN];
 } __packed;
 
-/* Both MVM and CVS attach commands carry a bare session handle. */
+struct vss_imvm_cmd_set_policy_dual_control {
+	u8 enable;
+} __packed;
+
+struct vss_ivolume_cmd_set_step {
+	u16 direction;
+	u32 value;
+	u16 ramp_duration_ms;
+} __packed;
+
+struct vss_ivolume_cmd_mute_v2 {
+	u16 direction;
+	u16 mute_flag;
+	u16 ramp_duration_ms;
+} __packed;
+
+/* MVM attach commands carry a bare session handle. */
 struct vss_cmd_attach_handle {
 	u16 handle;
 } __packed;
@@ -136,6 +156,10 @@ MODULE_PARM_DESC(rx_topology, "Rx vocproc topology ID");
 static uint tx_topology = VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
 module_param(tx_topology, uint, 0644);
 MODULE_PARM_DESC(tx_topology, "Tx vocproc topology ID");
+
+static uint rx_vol_step;
+module_param(rx_vol_step, uint, 0644);
+MODULE_PARM_DESC(rx_vol_step, "Rx volume step (index into the volume calibration)");
 
 static int q6voice_probe_svc(struct apr_device *adev, struct q6voice_svc *svc)
 {
@@ -316,12 +340,24 @@ static int q6voice_create_vocproc(const char *name)
 }
 
 /*
- * Bring up a voice session end to end.  The order matters: the modem owns the
- * state machine for a passive session, so every object has to exist and be
- * attached before START_VOICE.
+ * Bring up a voice session end to end, in the order the downstream driver uses
+ * for a modem call (voc_start_voice_call()).  The sessions are passive: the
+ * modem's own full-control session of the same name owns the state machine and
+ * attaches the stream itself (attaching it again fails with EALREADY), and
+ * dual control lets the modem start and stop the voice path with the call.
  */
 static int q6voice_build_session(const char *name)
 {
+	struct vss_imvm_cmd_set_policy_dual_control dual = { .enable = 1 };
+	struct vss_ivolume_cmd_set_step step = {
+		.direction = VSS_IVOLUME_DIRECTION_RX,
+		.value = rx_vol_step,
+		.ramp_duration_ms = 20,
+	};
+	struct vss_ivolume_cmd_mute_v2 unmute = {
+		.direction = VSS_IVOLUME_DIRECTION_TX,
+		.ramp_duration_ms = 20,
+	};
 	int ret;
 
 	ret = q6voice_create_session(&q6voice_mvm,
@@ -336,8 +372,8 @@ static int q6voice_build_session(const char *name)
 	if (ret)
 		return ret;
 
-	ret = q6voice_attach(&q6voice_mvm, VSS_IMVM_CMD_ATTACH_STREAM,
-			     q6voice_mvm.handle, q6voice_cvs.handle);
+	ret = q6voice_cmd(&q6voice_mvm, VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL,
+			  q6voice_mvm.handle, &dual, sizeof(dual));
 	if (ret)
 		return ret;
 
@@ -354,6 +390,14 @@ static int q6voice_build_session(const char *name)
 			     q6voice_mvm.handle, q6voice_cvp.handle);
 	if (ret)
 		return ret;
+
+	/* Like downstream, a failed volume or mute command is not fatal */
+	if (q6voice_cmd(&q6voice_cvp, VSS_IVOLUME_CMD_SET_STEP,
+			q6voice_cvp.handle, &step, sizeof(step)))
+		dev_warn(&q6voice_cvp.adev->dev, "rx volume step not set\n");
+	if (q6voice_cmd(&q6voice_cvs, VSS_IVOLUME_CMD_MUTE_V2,
+			q6voice_cvs.handle, &unmute, sizeof(unmute)))
+		dev_warn(&q6voice_cvs.adev->dev, "tx unmute failed\n");
 
 	ret = q6voice_cmd(&q6voice_mvm, VSS_IMVM_CMD_START_VOICE,
 			  q6voice_mvm.handle, NULL, 0);
@@ -417,13 +461,6 @@ static int q6voice_stop_voice(void)
 			err = ret;
 		else
 			q6voice_cvp.handle = 0;
-	}
-
-	if (q6voice_mvm.handle && q6voice_cvs.handle) {
-		ret = q6voice_attach(&q6voice_mvm, VSS_IMVM_CMD_DETACH_STREAM,
-				     q6voice_mvm.handle, q6voice_cvs.handle);
-		if (ret)
-			err = ret;
 	}
 
 	if (q6voice_cvs.handle) {
