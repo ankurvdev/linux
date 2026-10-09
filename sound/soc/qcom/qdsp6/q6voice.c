@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Qualcomm Core Voice Driver (CVD) client
+ * Qualcomm Core Voice Driver (CVD) client: voice call audio on the ADSP
  *
- * Mainline has no voice-call support for Qualcomm ADSPs: sound/soc/qcom/qdsp6/
- * implements the audio data path (ASM/AFE/ADM) only.  Voice calls - CS and
- * VoLTE alike - run on three further APR services on the same ADSP domain:
+ * Call audio runs between the modem and the codec without passing through
+ * Linux: the ADSP's voice services vocode it and route it to AFE ports.  This
+ * client sets that up for a modem call:
  *
  *   MVM  (0x09)  Multimode Voice Manager - owns the session, starts/stops it
  *   CVS  (0x0A)  Core Voice Stream      - vocoder encode/decode
- *   CVP  (0x0B)  Core Voice Processor   - device/topology, routes to the AFE
+ *   CVP  (0x0B)  Core Voice Processor   - voice processing on the AFE ports
  *
- * For VoLTE the modem's IMS stack terminates RTP and the ADSP vocodes, so the
- * AP never touches media; it only has to build the session and route PCM.
+ * The sessions are passive ones named after the VSID ("11C05000", VOICEMMODE1);
+ * the modem's full-control session of the same name runs the state machine.
  *
- * This client builds, starts and tears down a complete session.  Sessions are
- * named with an ASCII string rather than a numeric VSID - "11C05000" is
- * VOICEMMODE1, the multimode session stock uses for VoLTE.  There is no ALSA
- * front-end yet; the session is driven from debugfs.
+ * A CS-VOICE front-end DAI exposes it to ALSA: its "Voice Mixer" switches pick
+ * the AFE back ends, and opening its playback and capture PCMs starts them and
+ * the session.  The PCMs carry no data.
  *
  * Copyright (c) 2026 Lance <Gero3977@gmail.com>
+ * Copyright (c) 2026 Ankur Verma <ankur.verma@outlook.com>
+ * CS-VOICE front end after Stephan Gerhold's msm8916 q6voice-dai driver.
  */
 
-#include <linux/debugfs.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -37,7 +37,6 @@
 #include <dt-bindings/sound/qcom,q6voice.h>
 
 #define VSS_IMVM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x000110FF
-#define VSS_IMVM_CMD_CREATE_FULL_CONTROL_SESSION	0x000110FE
 #define VSS_IMVM_CMD_START_VOICE			0x00011190
 #define VSS_IMVM_CMD_STOP_VOICE				0x00011192
 
@@ -55,9 +54,7 @@
 #define VSS_IVOCPROC_CMD_ENABLE				0x000100C6
 #define VSS_IVOCPROC_CMD_DISABLE			0x000110E1
 #define APRV2_IBASIC_CMD_DESTROY_SESSION		0x0001003C
-#define VSS_IVOLUME_CMD_SET_STEP			0x000112C2
 #define VSS_IVOLUME_CMD_MUTE_V2				0x0001138B
-#define VSS_IVOCPROC_CMD_SET_RX_VOLUME_INDEX		0x000110EE
 
 #define VSS_IVOLUME_DIRECTION_TX			0
 #define VSS_IVOLUME_DIRECTION_RX			1
@@ -65,7 +62,6 @@
 #define VSS_IVOCPROC_DIRECTION_RX_TX			2
 #define VSS_IVOCPROC_PORT_ID_NONE			0xFFFF
 #define VSS_IVOCPROC_TOPOLOGY_ID_NONE			0x00010F70
-#define VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS		0x00010F71
 #define VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT		0x00010F77
 
 /* AFE port IDs.  The WCD codec - and so the earpiece and the call mic - is
@@ -100,12 +96,6 @@ struct vss_imvm_cmd_create_control_session {
 
 struct vss_imvm_cmd_set_policy_dual_control {
 	u8 enable;
-} __packed;
-
-struct vss_ivolume_cmd_set_step {
-	u16 direction;
-	u32 value;
-	u16 ramp_duration_ms;
 } __packed;
 
 struct vss_ivolume_cmd_mute_v2 {
@@ -179,61 +169,28 @@ static struct q6voice_svc q6voice_cvp;
  */
 static DEFINE_MUTEX(q6voice_lock);
 
-static struct dentry *q6voice_debugfs;
-
 /* Whether a session has been started, so teardown can be idempotent. */
 static bool q6voice_session_up;
 
-/*
- * Which AFE ports and topologies the vocproc is built against.  Exposed as
- * parameters because the right answer depends on how the board routes voice.
- */
+/* AFE ports the vocproc is built against, chosen with the voice mixers */
 static u16 rx_port = AFE_PORT_ID_SLIMBUS_0_RX;
-module_param(rx_port, ushort, 0644);
-MODULE_PARM_DESC(rx_port, "AFE Rx port ID for the vocproc");
-
 static u16 tx_port = AFE_PORT_ID_SLIMBUS_0_TX;
-module_param(tx_port, ushort, 0644);
-MODULE_PARM_DESC(tx_port, "AFE Tx port ID for the vocproc");
-
-/* External echo reference port (0 = none, internal EC mixing) */
+/* External echo reference port (0 = none: internal EC mixing) */
 static u16 ec_port;
-module_param(ec_port, ushort, 0644);
-MODULE_PARM_DESC(ec_port, "AFE port carrying the external echo reference");
 
-static uint rx_topology = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
-module_param(rx_topology, uint, 0644);
-MODULE_PARM_DESC(rx_topology, "Rx vocproc topology ID");
-
-static uint tx_topology = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
-module_param(tx_topology, uint, 0644);
-MODULE_PARM_DESC(tx_topology, "Tx vocproc topology ID");
+/*
+ * No calibration is loaded: Tx without processing, the default Rx chain.  The
+ * vocproc Rx device is mono only; Tx carries one channel per routed codec port
+ * (two digital mics).
+ */
+#define Q6VOICE_RX_TOPOLOGY	VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT
+#define Q6VOICE_TX_TOPOLOGY	VSS_IVOCPROC_TOPOLOGY_ID_NONE
+#define Q6VOICE_RX_CHANNELS	1
+#define Q6VOICE_TX_CHANNELS	2
 
 /* CVD version string reported by the ADSP ("2.3"), and as a number (23) */
 static char q6voice_cvd_version[32];
 static unsigned int q6voice_cvd;
-
-static u16 rx_channels = 1;
-module_param(rx_channels, ushort, 0644);
-MODULE_PARM_DESC(rx_channels, "Channels on the Rx AFE port (one per codec port)");
-
-static u16 tx_channels = 2;
-module_param(tx_channels, ushort, 0644);
-MODULE_PARM_DESC(tx_channels, "Channels on the Tx AFE port (one per codec port)");
-
-/* Experiment switches for the session sequence */
-static bool use_cvs = true;
-module_param(use_cvs, bool, 0644);
-static bool dual_control = true;
-module_param(dual_control, bool, 0644);
-static bool media_fmt = true;
-module_param(media_fmt, bool, 0644);
-static bool rx_extra = true;
-module_param(rx_extra, bool, 0644);
-
-static uint rx_vol_step;
-module_param(rx_vol_step, uint, 0644);
-MODULE_PARM_DESC(rx_vol_step, "Rx volume step (index into the volume calibration)");
 
 static int q6voice_probe_svc(struct apr_device *adev, struct q6voice_svc *svc)
 {
@@ -411,9 +368,9 @@ static int q6voice_create_vocproc(const char *name)
 	struct vss_ivocproc_cmd_create_full_control_session_v2 cvp = {
 		.direction	= VSS_IVOCPROC_DIRECTION_RX_TX,
 		.tx_port_id	= tx_port,
-		.tx_topology_id	= tx_topology,
+		.tx_topology_id	= Q6VOICE_TX_TOPOLOGY,
 		.rx_port_id	= rx_port,
-		.rx_topology_id	= rx_topology,
+		.rx_topology_id	= Q6VOICE_RX_TOPOLOGY,
 		.profile_id	= VSS_ICOMMON_CAL_NETWORK_ID_NONE,
 		.vocproc_mode	= ec_port ? VSS_IVOCPROC_VOCPROC_MODE_EC_EXT_MIXING :
 					  VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING,
@@ -460,12 +417,12 @@ static int q6voice_set_port_format(u32 param_id, u16 port, u16 channels)
 static int q6voice_setup_vocproc(void)
 {
 	struct vss_ivocproc_cmd_topology_set_dev_channels ch = {
-		.tx_num_channels = tx_channels,
-		.rx_num_channels = rx_channels,
+		.tx_num_channels = Q6VOICE_TX_CHANNELS,
+		.rx_num_channels = Q6VOICE_RX_CHANNELS,
 	};
 	int ret;
 
-	if (q6voice_cvd < CVD_VERSION_2_2 || !media_fmt)
+	if (q6voice_cvd < CVD_VERSION_2_2)
 		return 0;
 
 	ret = q6voice_cmd(&q6voice_cvp, VSS_IVOCPROC_CMD_TOPOLOGY_SET_DEV_CHANNELS,
@@ -475,11 +432,11 @@ static int q6voice_setup_vocproc(void)
 
 	if (q6voice_cvd >= CVD_VERSION_2_3) {
 		ret = q6voice_set_port_format(VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO,
-					      rx_port, rx_channels);
+					      rx_port, Q6VOICE_RX_CHANNELS);
 		if (ret)
 			return ret;
 		ret = q6voice_set_port_format(VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO,
-					      tx_port, tx_channels);
+					      tx_port, Q6VOICE_TX_CHANNELS);
 		if (ret)
 			return ret;
 		/* The echo reference port runs mono (see the machine driver) */
@@ -499,12 +456,15 @@ static void q6voice_get_version(void)
 {
 	unsigned int major = 0, minor = 0;
 
+	if (q6voice_cvd)
+		return;
+
 	q6voice_cvd_version[0] = '\0';
 	if (q6voice_cmd(&q6voice_mvm, VSS_IVERSION_CMD_GET, 0, NULL, 0) ||
 	    sscanf(q6voice_cvd_version, "%u.%u", &major, &minor) != 2)
 		major = minor = 0;
 	q6voice_cvd = major * 10 + minor;
-	dev_info(&q6voice_mvm.adev->dev, "CVD version '%s'\n",
+	dev_dbg(&q6voice_mvm.adev->dev, "CVD version '%s'\n",
 		 q6voice_cvd_version);
 }
 
@@ -518,16 +478,10 @@ static void q6voice_get_version(void)
 static int q6voice_build_session(const char *name)
 {
 	struct vss_imvm_cmd_set_policy_dual_control dual = { .enable = 1 };
-	struct vss_ivolume_cmd_set_step step = {
-		.direction = VSS_IVOLUME_DIRECTION_RX,
-		.value = rx_vol_step,
-		.ramp_duration_ms = 20,
-	};
 	struct vss_ivolume_cmd_mute_v2 unmute = {
 		.direction = VSS_IVOLUME_DIRECTION_TX,
 		.ramp_duration_ms = 20,
 	};
-	u16 vol_index = rx_vol_step;
 	int ret;
 
 	q6voice_get_version();
@@ -538,20 +492,16 @@ static int q6voice_build_session(const char *name)
 	if (ret)
 		return ret;
 
-	if (use_cvs) {
-		ret = q6voice_create_session(&q6voice_cvs,
-					     VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION,
-					     name);
-		if (ret)
-			return ret;
-	}
+	ret = q6voice_create_session(&q6voice_cvs,
+				     VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION,
+				     name);
+	if (ret)
+		return ret;
 
-	if (dual_control) {
-		ret = q6voice_cmd(&q6voice_mvm, VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL,
-				  q6voice_mvm.handle, &dual, sizeof(dual));
-		if (ret)
-			return ret;
-	}
+	ret = q6voice_cmd(&q6voice_mvm, VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL,
+			  q6voice_mvm.handle, &dual, sizeof(dual));
+	if (ret)
+		return ret;
 
 	ret = q6voice_create_vocproc(name);
 	if (ret)
@@ -571,40 +521,22 @@ static int q6voice_build_session(const char *name)
 	if (ret)
 		return ret;
 
-	if (!rx_extra)
-		goto start;
-
-	/* Like downstream, a failed volume or mute command is not fatal */
-	if (q6voice_cmd(&q6voice_cvp, VSS_IVOLUME_CMD_SET_STEP,
-			q6voice_cvp.handle, &step, sizeof(step)))
-		dev_warn(&q6voice_cvp.adev->dev, "rx volume step not set\n");
-	if (use_cvs && q6voice_cmd(&q6voice_cvs, VSS_IVOLUME_CMD_MUTE_V2,
+	/* Unmute the Tx stream and the Rx device; not fatal, as downstream */
+	if (q6voice_cmd(&q6voice_cvs, VSS_IVOLUME_CMD_MUTE_V2,
 			q6voice_cvs.handle, &unmute, sizeof(unmute)))
-		dev_warn(&q6voice_cvs.adev->dev, "tx unmute failed\n");
-
-	/* Experimental: make sure the Rx device path is not muted */
+		dev_warn(&q6voice_cvs.adev->dev, "Tx unmute failed\n");
 	unmute.direction = VSS_IVOLUME_DIRECTION_RX;
 	if (q6voice_cmd(&q6voice_cvp, VSS_IVOLUME_CMD_MUTE_V2,
 			q6voice_cvp.handle, &unmute, sizeof(unmute)))
-		dev_warn(&q6voice_cvp.adev->dev, "rx device unmute failed\n");
-	else
-		dev_info(&q6voice_cvp.adev->dev, "rx device unmuted\n");
-	if (q6voice_cmd(&q6voice_cvp, VSS_IVOCPROC_CMD_SET_RX_VOLUME_INDEX,
-			q6voice_cvp.handle, &vol_index, sizeof(vol_index)))
-		dev_warn(&q6voice_cvp.adev->dev, "rx volume index not set\n");
-	else
-		dev_info(&q6voice_cvp.adev->dev, "rx volume index %u set\n",
-			 rx_vol_step);
+		dev_warn(&q6voice_cvp.adev->dev, "Rx unmute failed\n");
 
-start:
 	ret = q6voice_cmd(&q6voice_mvm, VSS_IMVM_CMD_START_VOICE,
 			  q6voice_mvm.handle, NULL, 0);
 	if (ret)
 		return ret;
 
 	q6voice_session_up = true;
-
-	dev_info(&q6voice_mvm.adev->dev, "voice session started\n");
+	dev_dbg(&q6voice_mvm.adev->dev, "voice session started\n");
 
 	return 0;
 }
@@ -681,7 +613,7 @@ static int q6voice_stop_voice(void)
 
 	q6voice_session_up = false;
 
-	dev_info(&q6voice_mvm.adev->dev, "voice session torn down%s\n",
+	dev_dbg(&q6voice_mvm.adev->dev, "voice session torn down%s\n",
 		 err ? " (with errors)" : "");
 
 	return err;
@@ -712,61 +644,6 @@ static int q6voice_start_voice(const char *name)
 	return 0;
 }
 
-static int q6voice_create_set(void *data, u64 val)
-{
-	if (!val)
-		return 0;
-
-	guard(mutex)(&q6voice_lock);
-
-	if (q6voice_mvm.handle)
-		return -EBUSY;
-
-	return q6voice_create_session(&q6voice_mvm,
-				      VSS_IMVM_CMD_CREATE_PASSIVE_CONTROL_SESSION,
-				      VOICEMMODE1_NAME);
-}
-DEFINE_DEBUGFS_ATTRIBUTE(q6voice_create_fops, NULL, q6voice_create_set, "%llu\n");
-
-static int q6voice_start_set(void *data, u64 val)
-{
-	guard(mutex)(&q6voice_lock);
-
-	if (val)
-		return q6voice_start_voice(VOICEMMODE1_NAME);
-
-	return q6voice_stop_voice();
-}
-DEFINE_DEBUGFS_ATTRIBUTE(q6voice_start_fops, NULL, q6voice_start_set, "%llu\n");
-
-static int q6voice_handle_get(void *data, u64 *val)
-{
-	*val = q6voice_mvm.handle;
-	return 0;
-}
-DEFINE_DEBUGFS_ATTRIBUTE(q6voice_handle_fops, q6voice_handle_get, NULL, "%llu\n");
-
-static int q6voice_bound_get(void *data, u64 *val)
-{
-	*val = (q6voice_mvm.adev ? BIT(0) : 0) |
-	       (q6voice_cvs.adev ? BIT(1) : 0) |
-	       (q6voice_cvp.adev ? BIT(2) : 0);
-	return 0;
-}
-DEFINE_DEBUGFS_ATTRIBUTE(q6voice_bound_fops, q6voice_bound_get, NULL, "%llu\n");
-
-static void q6voice_debugfs_init(void)
-{
-	q6voice_debugfs = debugfs_create_dir("q6voice", NULL);
-	debugfs_create_file("create_session", 0200, q6voice_debugfs, NULL,
-			    &q6voice_create_fops);
-	debugfs_create_file("start_voice", 0200, q6voice_debugfs, NULL,
-			    &q6voice_start_fops);
-	debugfs_create_file("mvm_handle", 0400, q6voice_debugfs, NULL,
-			    &q6voice_handle_fops);
-	debugfs_create_file("bound", 0400, q6voice_debugfs, NULL,
-			    &q6voice_bound_fops);
-}
 
 /*
  * CS-VOICE front end.  Opening its playback and capture PCMs starts the AFE
@@ -1163,8 +1040,6 @@ static int __init q6voice_init(void)
 			goto err;
 	}
 
-	q6voice_debugfs_init();
-
 	return 0;
 
 err:
@@ -1178,8 +1053,6 @@ module_init(q6voice_init);
 static void __exit q6voice_exit(void)
 {
 	int i;
-
-	debugfs_remove_recursive(q6voice_debugfs);
 
 	scoped_guard(mutex, &q6voice_lock)
 		q6voice_stop_voice();
