@@ -73,6 +73,9 @@
  */
 #define AFE_PORT_ID_SLIMBUS_0_RX			0x4000
 #define AFE_PORT_ID_QUATERNARY_MI2S_RX			0x1016
+#define AFE_PORT_ID_QUATERNARY_MI2S_TX			0x1017
+#define VSS_IVOCPROC_VOCPROC_MODE_EC_EXT_MIXING		0x00010F7D
+#define VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO	0x00013255
 #define AFE_PORT_ID_SLIMBUS_0_TX			0x4001
 #define VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING		0x00010F7C
 #define VSS_ICOMMON_CAL_NETWORK_ID_NONE			0x0001135E
@@ -192,6 +195,11 @@ MODULE_PARM_DESC(rx_port, "AFE Rx port ID for the vocproc");
 static u16 tx_port = AFE_PORT_ID_SLIMBUS_0_TX;
 module_param(tx_port, ushort, 0644);
 MODULE_PARM_DESC(tx_port, "AFE Tx port ID for the vocproc");
+
+/* External echo reference port (0 = none, internal EC mixing) */
+static u16 ec_port;
+module_param(ec_port, ushort, 0644);
+MODULE_PARM_DESC(ec_port, "AFE port carrying the external echo reference");
 
 static uint rx_topology = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
 module_param(rx_topology, uint, 0644);
@@ -407,8 +415,9 @@ static int q6voice_create_vocproc(const char *name)
 		.rx_port_id	= rx_port,
 		.rx_topology_id	= rx_topology,
 		.profile_id	= VSS_ICOMMON_CAL_NETWORK_ID_NONE,
-		.vocproc_mode	= VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING,
-		.ec_ref_port_id	= VSS_IVOCPROC_PORT_ID_NONE,
+		.vocproc_mode	= ec_port ? VSS_IVOCPROC_VOCPROC_MODE_EC_EXT_MIXING :
+					  VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING,
+		.ec_ref_port_id	= ec_port ?: VSS_IVOCPROC_PORT_ID_NONE,
 	};
 
 	strscpy(cvp.name, name, sizeof(cvp.name));
@@ -465,17 +474,21 @@ static int q6voice_setup_vocproc(void)
 		return ret;
 
 	if (q6voice_cvd >= CVD_VERSION_2_3) {
-		/* MI2S back ends always run two channels */
 		ret = q6voice_set_port_format(VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO,
-					      rx_port,
-					      rx_port == AFE_PORT_ID_QUATERNARY_MI2S_RX ?
-					      2 : rx_channels);
+					      rx_port, rx_channels);
 		if (ret)
 			return ret;
 		ret = q6voice_set_port_format(VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO,
 					      tx_port, tx_channels);
 		if (ret)
 			return ret;
+		/* MI2S back ends without a codec channel map run stereo */
+		if (ec_port) {
+			ret = q6voice_set_port_format(VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO,
+						      ec_port, 2);
+			if (ret)
+				return ret;
+		}
 	}
 
 	return q6voice_cmd(&q6voice_cvp, VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT,
@@ -778,17 +791,32 @@ static int q6voice_dai_prepare(struct snd_pcm_substream *substream,
 	return ret;
 }
 
-static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
-				 struct snd_soc_dai *dai)
+/*
+ * Stop the session in hw_free: DPCM frees the front end before the back
+ * ends, so the vocproc is gone before its AFE ports stop.  Stopping the
+ * ports under a running vocproc left SLIMBUS_0_TX refusing to start again
+ * (AFE error 1) and then hung the system.
+ */
+static int q6voice_dai_hw_free(struct snd_pcm_substream *substream,
+			       struct snd_soc_dai *dai)
 {
 	guard(mutex)(&q6voice_lock);
 
 	q6voice_dai_active &= ~BIT(substream->stream);
-	q6voice_stop_voice();
+	if (q6voice_session_up || q6voice_mvm.handle)
+		q6voice_stop_voice();
+	return 0;
+}
+
+static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
+				 struct snd_soc_dai *dai)
+{
+	q6voice_dai_hw_free(substream, dai);
 }
 
 static const struct snd_soc_dai_ops q6voice_dai_ops = {
 	.prepare = q6voice_dai_prepare,
+	.hw_free = q6voice_dai_hw_free,
 	.shutdown = q6voice_dai_shutdown,
 };
 
@@ -932,14 +960,14 @@ static int q6voice_reg_write(struct snd_soc_component *component,
 	return 0;
 }
 
-/* Mixer switch: reg = AFE port ID, shift = 1 for the Tx (capture) side */
+/* Mixer switch: reg = AFE port ID; shift 0 = Rx, 1 = Tx (mic), 2 = echo reference */
 static int q6voice_mixer_get(struct snd_kcontrol *kc,
 			     struct snd_ctl_elem_value *uc)
 {
 	struct soc_mixer_control *mc = (void *)kc->private_value;
 
 	uc->value.integer.value[0] =
-		(mc->shift ? tx_port : rx_port) == mc->reg;
+		(mc->shift == 2 ? ec_port : mc->shift ? tx_port : rx_port) == mc->reg;
 	return 0;
 }
 
@@ -949,16 +977,23 @@ static int q6voice_mixer_put(struct snd_kcontrol *kc,
 	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kc);
 	struct soc_mixer_control *mc = (void *)kc->private_value;
 	bool on = !!uc->value.integer.value[0];
-	u16 *port = mc->shift ? &tx_port : &rx_port;
+	u16 *port = mc->shift == 2 ? &ec_port : mc->shift ? &tx_port : &rx_port;
 
 	if (on)
 		*port = mc->reg;
+	else if (mc->shift == 2 && *port == mc->reg)
+		*port = 0;
 	snd_soc_dapm_mixer_update_power(dapm, kc, on, NULL);
 	return 1;
 }
 
 static const struct snd_kcontrol_new q6voice_tx_mixer[] = {
 	SOC_SINGLE_EXT("SLIMBUS_0_TX", AFE_PORT_ID_SLIMBUS_0_TX, 1, 1, 0,
+		       q6voice_mixer_get, q6voice_mixer_put),
+};
+
+static const struct snd_kcontrol_new q6voice_ec_mixer[] = {
+	SOC_SINGLE_EXT("QUAT_MI2S_TX", AFE_PORT_ID_QUATERNARY_MI2S_TX, 2, 1, 0,
 		       q6voice_mixer_get, q6voice_mixer_put),
 };
 
@@ -979,6 +1014,10 @@ static const struct snd_soc_dapm_widget q6voice_widgets[] = {
 			     SND_SOC_NOPM, 0, 0),
 	SND_SOC_DAPM_MIXER("CS-Voice Capture Mixer", SND_SOC_NOPM, 0, 0,
 			   q6voice_tx_mixer, ARRAY_SIZE(q6voice_tx_mixer)),
+	/* The amplifier feedback on QUAT MI2S TX: no codec, so give it a source */
+	SND_SOC_DAPM_INPUT("Speaker Feedback"),
+	SND_SOC_DAPM_MIXER("CS-Voice EC Mixer", SND_SOC_NOPM, 0, 0,
+			   q6voice_ec_mixer, ARRAY_SIZE(q6voice_ec_mixer)),
 	SND_SOC_DAPM_MIXER("SLIMBUS_0_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
 			   q6voice_slim0_rx_mixer,
 			   ARRAY_SIZE(q6voice_slim0_rx_mixer)),
@@ -990,6 +1029,9 @@ static const struct snd_soc_dapm_widget q6voice_widgets[] = {
 static const struct snd_soc_dapm_route q6voice_routes[] = {
 	{ "CS-Voice Capture Mixer", "SLIMBUS_0_TX", "SLIMBUS_0_TX" },
 	{ "CS-VOICE_UL1", NULL, "CS-Voice Capture Mixer" },
+	{ "Quaternary MI2S Capture", NULL, "Speaker Feedback" },
+	{ "CS-Voice EC Mixer", "QUAT_MI2S_TX", "QUAT_MI2S_TX" },
+	{ "CS-VOICE_UL1", NULL, "CS-Voice EC Mixer" },
 	{ "SLIMBUS_0_RX Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },
 	{ "SLIMBUS_0_RX", NULL, "SLIMBUS_0_RX Voice Mixer" },
 	{ "QUAT_MI2S_RX Voice Mixer", "CS-Voice", "CS-VOICE_DL1" },

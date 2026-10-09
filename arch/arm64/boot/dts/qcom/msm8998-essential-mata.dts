@@ -217,6 +217,18 @@
 			};
 		};
 
+		quat-ec-dai-link {
+			link-name = "QUAT EC Capture";
+
+			cpu {
+				sound-dai = <&q6afedai QUATERNARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
 		speaker-dai-link {
 			link-name = "Speaker Playback";
 
@@ -581,6 +593,12 @@
 	dai@22 {
 		reg = <QUATERNARY_MI2S_RX>;
 		qcom,sd-lines = <0>;
+	};
+
+	dai@23 {
+		/* Speaker amplifier feedback: echo reference for speakerphone calls */
+		reg = <QUATERNARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
 	};
 };
 
