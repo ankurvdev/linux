@@ -55,10 +55,12 @@ static unsigned int apq8096_be_channels(struct snd_soc_pcm_runtime *rtd)
 
 	/*
 	 * Essential PH-1: QUAT MI2S feeds a single TFA9891 amplifier on the
-	 * left slot.  Run it mono: the ADSP voice processor only produces a
+	 * left slot (Tx: its feedback).  Run both directions mono (they share
+	 * the interface): the ADSP voice processor only produces a
 	 * mono Rx path, and audio streams are mono for this device anyway.
 	 */
-	if (snd_soc_rtd_to_cpu(rtd, 0)->id == QUATERNARY_MI2S_RX &&
+	if ((snd_soc_rtd_to_cpu(rtd, 0)->id == QUATERNARY_MI2S_RX ||
+	     snd_soc_rtd_to_cpu(rtd, 0)->id == QUATERNARY_MI2S_TX) &&
 	    of_device_is_compatible(rtd->card->dev->of_node,
 				    "qcom,msm8998-sndcard"))
 		return 1;

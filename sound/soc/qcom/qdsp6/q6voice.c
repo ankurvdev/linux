@@ -72,8 +72,8 @@
  * behind SLIMbus port 0 on this board.
  */
 #define AFE_PORT_ID_SLIMBUS_0_RX			0x4000
-#define AFE_PORT_ID_QUATERNARY_MI2S_RX			0x1016
-#define AFE_PORT_ID_QUATERNARY_MI2S_TX			0x1017
+#define AFE_PORT_ID_QUATERNARY_MI2S_RX			0x1006
+#define AFE_PORT_ID_QUATERNARY_MI2S_TX			0x1007
 #define VSS_IVOCPROC_VOCPROC_MODE_EC_EXT_MIXING		0x00010F7D
 #define VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO	0x00013255
 #define AFE_PORT_ID_SLIMBUS_0_TX			0x4001
@@ -482,10 +482,10 @@ static int q6voice_setup_vocproc(void)
 					      tx_port, tx_channels);
 		if (ret)
 			return ret;
-		/* MI2S back ends without a codec channel map run stereo */
+		/* The echo reference port runs mono (see the machine driver) */
 		if (ec_port) {
 			ret = q6voice_set_port_format(VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO,
-						      ec_port, 2);
+						      ec_port, 1);
 			if (ret)
 				return ret;
 		}
