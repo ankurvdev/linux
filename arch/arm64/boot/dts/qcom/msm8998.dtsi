@@ -4267,27 +4267,12 @@
 			};
 		};
 
-		/*
-		 * L2 SAWs. CPRh sets the APC rail voltages through their AVS/PMIC
-		 * interface (downstream: qcom,cpr-saw-use-unit-mV), so the OSM can
-		 * only change performance state once these are configured.
-		 */
-		saw_gold_l2: power-manager@17812000 {
-			compatible = "qcom,msm8998-gold-saw2-v4.1-l2", "qcom,saw2";
-			reg = <0x17812000 0x1000>;
-		};
-
 		apcs_glb: mailbox@17911000 {
 			compatible = "qcom,msm8998-apcs-hmss-global",
 				     "qcom,msm8994-apcs-kpss-global";
 			reg = <0x17911000 0x1000>;
 
 			#mbox-cells = <1>;
-		};
-
-		saw_silver_l2: power-manager@17912000 {
-			compatible = "qcom,msm8998-silver-saw2-v4.1-l2", "qcom,saw2";
-			reg = <0x17912000 0x1000>;
 		};
 
 		timer@17920000 {
