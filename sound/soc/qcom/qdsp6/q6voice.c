@@ -882,10 +882,35 @@ struct q6voice_pcm {
 static enum hrtimer_restart q6voice_pcm_tick(struct hrtimer *t)
 {
 	struct q6voice_pcm *vp = container_of(t, struct q6voice_pcm, timer);
-	struct snd_pcm_runtime *rt = vp->substream->runtime;
+	struct snd_pcm_substream *ss = vp->substream;
+	struct snd_pcm_runtime *rt = ss->runtime;
+	snd_pcm_sframes_t room;
 
-	vp->pos = (vp->pos + rt->period_size) % rt->buffer_size;
-	snd_pcm_period_elapsed(vp->substream);
+	/*
+	 * Never run past the client: an xrun stops the stream, and DPCM then
+	 * stops the back ends (and the call audio) with it.  Advance at most to
+	 * one frame short of what has been written (playback), or of a full
+	 * buffer of unread frames (capture).
+	 */
+	if (ss->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		/* frames written but not yet "played" */
+		room = (snd_pcm_sframes_t)rt->control->appl_ptr -
+		       (snd_pcm_sframes_t)rt->status->hw_ptr;
+		if (room < 0)
+			room += rt->boundary;
+	} else {
+		/* free space: buffer minus frames captured but not yet read */
+		room = (snd_pcm_sframes_t)rt->status->hw_ptr -
+		       (snd_pcm_sframes_t)rt->control->appl_ptr;
+		if (room < 0)
+			room += rt->boundary;
+		room = rt->buffer_size - room;
+	}
+	room--;
+
+	vp->pos = (vp->pos + clamp_t(snd_pcm_sframes_t, room, 0,
+				     rt->period_size)) % rt->buffer_size;
+	snd_pcm_period_elapsed(ss);
 	hrtimer_forward_now(t, vp->period);
 	return HRTIMER_RESTART;
 }
@@ -979,11 +1004,30 @@ static int q6voice_mixer_put(struct snd_kcontrol *kc,
 	bool on = !!uc->value.integer.value[0];
 	u16 *port = mc->shift == 2 ? &ec_port : mc->shift ? &tx_port : &rx_port;
 
+	/*
+	 * Route changes during a call (earpiece <-> speaker): stop the session
+	 * before its port is disconnected, and start it again once the new
+	 * back end is connected.
+	 */
+	if (!on && *port == mc->reg) {
+		guard(mutex)(&q6voice_lock);
+		if (q6voice_session_up)
+			q6voice_stop_voice();
+	}
+
 	if (on)
 		*port = mc->reg;
 	else if (mc->shift == 2 && *port == mc->reg)
 		*port = 0;
 	snd_soc_dapm_mixer_update_power(dapm, kc, on, NULL);
+
+	if (on) {
+		guard(mutex)(&q6voice_lock);
+		if (q6voice_session_up)
+			q6voice_stop_voice();
+		if (q6voice_dai_active == 3)
+			q6voice_start_voice(VOICEMMODE1_NAME);
+	}
 	return 1;
 }
 
