@@ -353,6 +353,20 @@
 		vddrf-supply = <&vreg_l17a_1p3>;
 		vddch0-supply = <&vreg_l25a_3p3>;
 		max-speed = <3200000>;
+
+		/*
+		 * Shared with Wi-Fi: without its own vote the clock goes off when
+		 * ath10k powers the WCN3990 down during probe, and Bluetooth stops
+		 * answering ~20 s after boot.
+		 */
+		clocks = <&rpmcc RPM_SMD_RF_CLK2_PIN>;
+
+		/*
+		 * The controller never answers the host's wake byte once it
+		 * has gone to in-band sleep (100 retries, no WAKE_ACK), so
+		 * Bluetooth died on the first command after ~20 s idle.
+		 */
+		qcom,no-inband-sleep;
 	};
 };
 
