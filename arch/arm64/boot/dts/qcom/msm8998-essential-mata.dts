@@ -595,6 +595,12 @@
 	};
 };
 
+/* LRA vibrator; downstream: actuator-type LRA, wave-play-rate 4255 us (~235 Hz) */
+&pmi8998_haptics {
+	qcom,wave-play-rate-us = <4255>;
+	status = "okay";
+};
+
 &pmi8998_fg {
 	monitored-battery = <&battery>;
 	power-supplies = <&pmi8998_charger>;
