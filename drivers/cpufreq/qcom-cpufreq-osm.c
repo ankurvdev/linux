@@ -943,8 +943,11 @@ static int qcom_cpufreq_hw_write_lut(struct device *cpu_dev,
 	 * APM crossover virtual corner refers to CPRh: there, the APM corner
 	 * is always appended to the table (so, at the end of it, right after
 	 * the cluster dvfs entries).
+	 *
+	 * The extra sequencer register 1 takes the APM *threshold* corner
+	 * (downstream clock-osm.c, SEQ_REG1_MSM8998_V2), not the crossover.
 	 */
-	writel(num_entries, ddata->base + sregs->reg_seq1);
+	writel(apm_vc, ddata->base + sregs->reg_seq1);
 	ret = qcom_scm_io_writel(SEQUENCER_REG(seq_addr, SEQ_APM_CROSSOVER_VC), num_entries);
 	if (ret)
 		return ret;
