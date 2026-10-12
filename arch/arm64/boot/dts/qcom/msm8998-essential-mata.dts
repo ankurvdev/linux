@@ -906,6 +906,8 @@
 };
 
 &remoteproc_mss {
+	/* the modem boots silently while the OSM keeps the CPUs at low corners */
+	qcom,boost-cpus-during-boot;
 	status = "okay";
 };
 
