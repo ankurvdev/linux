@@ -31,6 +31,29 @@
 	};
 
 	/*
+	 * Analog switch that connects the DP AUX channel to the USB-C SBU pins
+	 * (downstream: qcom,aux-en-gpio / qcom,aux-sel-gpio).
+	 */
+	sbu-mux {
+		compatible = "gpio-sbu-mux";
+
+		enable-gpios = <&tlmm 77 GPIO_ACTIVE_LOW>;
+		select-gpios = <&tlmm 78 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&dp_aux_switch>;
+		pinctrl-names = "default";
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			sbu_mux_in: endpoint {
+				remote-endpoint = <&pmi8998_typec_sbu>;
+			};
+		};
+	};
+
+	/*
 	 * WCD9335 MCLK: RPM DIV_CLK1 (9.6 MHz) out of PM8998 GPIO 13. Must be a child of the
 	 * root node (as on db820c): gpio-gate-clock is a platform driver, and children of
 	 * /clocks are not populated as platform devices.
@@ -643,6 +666,17 @@
 
 		vbus-supply = <&pmi8998_vbus>;
 
+		/*
+		 * DFP_D, pin assignments C and E only: the QMP PHY runs either
+		 * USB3 or 4-lane DP, never both.
+		 */
+		altmodes {
+			displayport {
+				svid = /bits/ 16 <0xff01>;
+				vdo = <0x00001446>;
+			};
+		};
+
 		ports {
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -652,6 +686,30 @@
 
 				pmi8998_typec_hs: endpoint {
 					remote-endpoint = <&usb3_dwc3_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				pmi8998_typec_ss: endpoint@0 {
+					reg = <0>;
+					remote-endpoint = <&usb3phy_ss_in>;
+				};
+
+				pmi8998_typec_dp: endpoint@1 {
+					reg = <1>;
+					remote-endpoint = <&mdss_dp_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+
+				pmi8998_typec_sbu: endpoint {
+					remote-endpoint = <&sbu_mux_in>;
 				};
 			};
 		};
@@ -1040,6 +1098,13 @@
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <81 4>;
 
+	dp_aux_switch: dp-aux-switch-state {
+		pins = "gpio77", "gpio78";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	cdc_reset_n_default: cdc-reset-n-default-state {
 		pins = "gpio64";
 		function = "gpio";
@@ -1112,15 +1177,20 @@
 };
 
 &usb3 {
+	/* USB 2 only (the QMP PHY belongs to DP): clock the pipe from UTMI */
+	qcom,select-utmi-as-pipe-clk;
+
 	status = "okay";
 };
 
 &usb3_dwc3 {
 	/*
-	 * No Type-C/PD driver for the PMI8998 yet: the role is switched from
-	 * userspace (/sys/class/usb_role/.../role). Boot as a device so the
-	 * USB network keeps working.
+	 * The role comes from TCPM (PMI8998 Type-C). USB 2 only: the QMP PHY's
+	 * lanes are left to DisplayPort.
 	 */
+	phys = <&qusb2phy>;
+	phy-names = "usb2-phy";
+
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
@@ -1138,6 +1208,29 @@
 
 	vdda-phy-supply = <&vreg_l1a_0p875>;
 	vdda-pll-supply = <&vreg_l2a_1p2>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			usb3phy_ss_in: endpoint {
+				remote-endpoint = <&pmi8998_typec_ss>;
+			};
+		};
+	};
+};
+
+&mdss_dp {
+	status = "okay";
+};
+
+&mdss_dp_out {
+	data-lanes = <0 1 2 3>;
+	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000>;
+	remote-endpoint = <&pmi8998_typec_dp>;
 };
 
 &wifi {
