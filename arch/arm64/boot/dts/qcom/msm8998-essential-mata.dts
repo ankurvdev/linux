@@ -11,6 +11,7 @@
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
 #include <dt-bindings/sound/qcom,wcd9335.h>
+#include <dt-bindings/usb/pd.h>
 #include "msm8998.dtsi"
 #include "pm8005.dtsi"
 #include "pm8998.dtsi"
@@ -299,10 +300,6 @@
 	};
 
 	/* Userspace on/off switch for the 5 V OTG output (host mode, unpowered devices) */
-	usb-vbus-output {
-		compatible = "regulator-output";
-		vout-supply = <&pmi8998_vbus>;
-	};
 
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
@@ -613,6 +610,52 @@
 &pmi8998_haptics {
 	qcom,wave-play-rate-us = <4255>;
 	status = "okay";
+};
+
+&pmi8998_typec {
+	vdd-pdphy-supply = <&vreg_l24a_3p075>;
+
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		/*
+		 * Dual role: sources VBUS (and becomes USB host) for OTG
+		 * devices. The PMIC's hardware Try.SNK keeps it a sink on
+		 * chargers and DRP hosts.
+		 */
+		power-role = "dual";
+		data-role = "dual";
+		self-powered;
+
+		/* The OTG boost is limited to 750 mA */
+		source-pdos = <PDO_FIXED(5000, 500,
+					 PDO_FIXED_DUAL_ROLE |
+					 PDO_FIXED_USB_COMM |
+					 PDO_FIXED_DATA_SWAP)>;
+
+		sink-pdos = <PDO_FIXED(5000, 3000,
+				       PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_USB_COMM |
+				       PDO_FIXED_DATA_SWAP)>;
+		op-sink-microwatt = <10000000>;
+
+		vbus-supply = <&pmi8998_vbus>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pmi8998_typec_hs: endpoint {
+					remote-endpoint = <&usb3_dwc3_hs>;
+				};
+			};
+		};
+	};
 };
 
 &pmi8998_fg {
@@ -1082,6 +1125,12 @@
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
+
+	port {
+		usb3_dwc3_hs: endpoint {
+			remote-endpoint = <&pmi8998_typec_hs>;
+		};
+	};
 };
 
 &usb3phy {
