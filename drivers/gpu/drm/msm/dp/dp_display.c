@@ -671,6 +671,8 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 
 	if (!msm_dp_display->power_on) {
 		msm_dp_display_host_phy_init(dp);
+		/* wake the sink up from D3, see msm_dp_display_disable() */
+		msm_dp_link_psm_config(dp->link, &dp->panel->link_info, false);
 		force_link_train = true;
 	}
 
@@ -754,9 +756,12 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 
 	msm_dp_ctrl_off_pixel_clk(dp->ctrl);
 
-	/* dongle is still connected but sinks are disconnected */
-	if (dp->link->sink_count == 0)
-		msm_dp_link_psm_config(dp->link, &msm_dp_panel->link_info, true);
+	/*
+	 * Put the sink into D3 before the link goes down, whether a dongle is
+	 * left without sinks or a sink stays connected: some sinks otherwise
+	 * keep requesting attention with IRQ_HPD for the lost link.
+	 */
+	msm_dp_link_psm_config(dp->link, &msm_dp_panel->link_info, true);
 
 	msm_dp_ctrl_off_link(dp->ctrl, msm_dp_panel);
 
