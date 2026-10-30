@@ -878,6 +878,37 @@ int dpu_rm_reserve(
 }
 
 /**
+ * dpu_rm_reserve_dspp - Reserve the DSPP wired to a layer mixer that the
+ *	CRTC already uses
+ * @rm: DPU Resource Manager handle
+ * @global_state: private global state
+ * @crtc: DRM CRTC handle
+ * @lm: layer mixer reserved for the CRTC
+ *
+ * Return: the DSPP, NULL if the mixer has none, or ERR_PTR(-ENAVAIL) if
+ *	another CRTC uses it.
+ */
+struct dpu_hw_dspp *dpu_rm_reserve_dspp(struct dpu_rm *rm,
+					struct dpu_global_state *global_state,
+					struct drm_crtc *crtc,
+					struct dpu_hw_mixer *lm)
+{
+	struct dpu_hw_dspp *hw_dspp = dpu_rm_get_lm_dspp(rm, lm);
+	int idx;
+
+	if (!hw_dspp)
+		return NULL;
+
+	idx = lm->cap->dspp - DSPP_0;
+	if (reserved_by_other(global_state->dspp_to_crtc_id, idx, crtc->base.id))
+		return ERR_PTR(-ENAVAIL);
+
+	global_state->dspp_to_crtc_id[idx] = crtc->base.id;
+
+	return hw_dspp;
+}
+
+/**
  * dpu_rm_get_lm_dspp - Return the DSPP wired to a layer mixer
  * @rm: DPU Resource Manager handle
  * @lm: layer mixer

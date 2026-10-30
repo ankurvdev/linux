@@ -1509,6 +1509,39 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	return 0;
 }
 
+/*
+ * A colour management change without a modeset must keep the blocks the
+ * encoder was set up with, so only reserve the DSPPs of the mixers in use.
+ */
+static int dpu_crtc_assign_dspps(struct drm_crtc *crtc,
+				 struct drm_crtc_state *crtc_state)
+{
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
+	struct dpu_global_state *global_state;
+	struct dpu_hw_dspp *hw_dspp;
+	int i;
+
+	/* Keep any DSPPs until the next modeset, so that they get bypassed */
+	if (!crtc_state->ctm && !crtc_state->gamma_lut)
+		return 0;
+
+	global_state = dpu_kms_get_global_state(crtc_state->state);
+	if (IS_ERR(global_state))
+		return PTR_ERR(global_state);
+
+	for (i = 0; i < cstate->num_mixers; i++) {
+		hw_dspp = dpu_rm_reserve_dspp(&dpu_kms->rm, global_state, crtc,
+					      cstate->mixers[i].hw_lm);
+		if (IS_ERR(hw_dspp))
+			return PTR_ERR(hw_dspp);
+
+		cstate->mixers[i].hw_dspp = hw_dspp;
+	}
+
+	return 0;
+}
+
 /**
  * dpu_crtc_check_mode_changed: check if full modeset is required
  * @old_crtc_state:	Previous CRTC state
@@ -1555,9 +1588,12 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
-	if (crtc_state->mode_changed || crtc_state->connectors_changed ||
-	    crtc_state->color_mgmt_changed) {
+	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
+		if (rc < 0)
+			return rc;
+	} else if (crtc_state->color_mgmt_changed && crtc_state->enable) {
+		rc = dpu_crtc_assign_dspps(crtc, crtc_state);
 		if (rc < 0)
 			return rc;
 	}
