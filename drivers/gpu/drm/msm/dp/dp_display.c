@@ -12,6 +12,7 @@
 #include <linux/phy/phy.h>
 #include <linux/delay.h>
 #include <linux/string_choices.h>
+#include <linux/usb/typec.h>
 #include <drm/display/drm_dp_aux_bus.h>
 #include <drm/display/drm_hdmi_audio_helper.h>
 #include <drm/drm_edid.h>
@@ -73,6 +74,7 @@ struct msm_dp_display_private {
 	u32 hpd_isr_status;
 
 	bool wide_bus_supported;
+	bool typec_lane_flip;
 
 	struct msm_dp_audio *audio;
 
@@ -93,6 +95,8 @@ struct msm_dp_desc {
 	phys_addr_t io_start;
 	unsigned int id;
 	bool wide_bus_supported;
+	/* The PHY cannot swap the lanes of a flipped USB-C plug */
+	bool typec_lane_flip;
 };
 
 static const struct msm_dp_desc msm_dp_desc_glymur[] = {
@@ -117,7 +121,7 @@ static const struct msm_dp_desc msm_dp_desc_sdm845[] = {
 };
 
 static const struct msm_dp_desc msm_dp_desc_msm8998[] = {
-	{ .io_start = 0x0c990000, .id = MSM_DP_CONTROLLER_0 },
+	{ .io_start = 0x0c990000, .id = MSM_DP_CONTROLLER_0, .typec_lane_flip = true },
 	{}
 };
 
@@ -406,6 +410,23 @@ static int msm_dp_display_handle_irq_hpd(struct msm_dp_display_private *dp)
 	return 0;
 }
 
+/*
+ * Controllers whose PHY cannot swap the lanes of a flipped USB-C plug remap
+ * them in the lane mapping instead, based on the orientation of the connector
+ * that the next bridge (e.g. the HPD bridge of the Type-C port) stands for.
+ */
+static bool msm_dp_display_lanes_flipped(struct msm_dp_display_private *dp)
+{
+	struct drm_bridge *next = dp->msm_dp_display.next_bridge;
+
+	if (!IS_ENABLED(CONFIG_TYPEC) || !dp->typec_lane_flip ||
+	    !next || !next->of_node)
+		return false;
+
+	return fwnode_typec_get_orientation(of_fwnode_handle(next->of_node)) ==
+	       TYPEC_ORIENTATION_REVERSE;
+}
+
 static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 {
 	int ret;
@@ -426,6 +447,8 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 	msm_dp_aux_enable_xfers(dp->aux, true);
 
 	msm_dp_display_host_phy_init(dp);
+
+	dp->ctrl->lanes_flipped = msm_dp_display_lanes_flipped(dp);
 
 	ret = msm_dp_display_process_hpd_high(dp);
 
@@ -1220,6 +1243,7 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 	dp->id = desc->id;
 	dp->msm_dp_display.connector_type = msm_dp_display_get_connector_type(pdev, desc);
 	dp->wide_bus_supported = desc->wide_bus_supported;
+	dp->typec_lane_flip = desc->typec_lane_flip;
 	dp->msm_dp_display.is_edp =
 		(dp->msm_dp_display.connector_type == DRM_MODE_CONNECTOR_eDP);
 	dp->hpd_isr_status = 0;
