@@ -509,6 +509,16 @@
 };
 
 &mdss {
+	/* TEST: downstream's DP core_alt_iface_clk, on before DP registers are touched */
+	clocks = <&mmcc MDSS_AHB_CLK>,
+		 <&mmcc MDSS_AXI_CLK>,
+		 <&mmcc MDSS_MDP_CLK>,
+		 <&mmcc MDSS_HDMI_DP_AHB_CLK>;
+	clock-names = "iface",
+		      "bus",
+		      "core",
+		      "alt_iface";
+
 	status = "okay";
 };
 
@@ -1230,7 +1240,6 @@
 &mdss_dp_out {
 	/* Downstream's lane map; msm_dp swaps 0/3 and 1/2 for a flipped plug */
 	data-lanes = <2 3 1 0>;
-	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000>;
 	remote-endpoint = <&pmi8998_typec_dp>;
 };
 
