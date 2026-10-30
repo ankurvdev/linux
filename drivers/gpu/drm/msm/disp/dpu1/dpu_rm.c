@@ -235,6 +235,30 @@ static int _dpu_rm_get_lm_peer(struct dpu_rm *rm, int primary_idx)
 	return -EINVAL;
 }
 
+/*
+ * Before DPU 5.0 a DSC block cannot be bound to a PINGPONG: DSC_n is
+ * hard-wired to PINGPONG_n.
+ */
+static bool _dpu_rm_dsc_is_fixed(struct dpu_rm *rm, int dsc_idx)
+{
+	if (dsc_idx < 0 || dsc_idx >= ARRAY_SIZE(rm->dsc_blks) ||
+	    !rm->dsc_blks[dsc_idx])
+		return false;
+
+	return !to_dpu_hw_dsc(rm->dsc_blks[dsc_idx])->ops.dsc_bind_pingpong_blk;
+}
+
+static bool _dpu_rm_has_fixed_dsc(struct dpu_rm *rm)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(rm->dsc_blks); i++)
+		if (rm->dsc_blks[i])
+			return _dpu_rm_dsc_is_fixed(rm, i);
+
+	return false;
+}
+
 static int _dpu_rm_reserve_cwb_mux_and_pingpongs(struct dpu_rm *rm,
 						 struct dpu_global_state *global_state,
 						 uint32_t crtc_id,
@@ -612,6 +636,37 @@ static int _dpu_rm_dsc_alloc_pair(struct dpu_rm *rm,
 	return 0;
 }
 
+/* Hard-wired DSCs: each PINGPONG of the CRTC uses the DSC with its index */
+static int _dpu_rm_dsc_alloc_fixed(struct dpu_rm *rm,
+				   struct dpu_global_state *global_state,
+				   uint32_t crtc_id,
+				   const struct msm_display_topology *top)
+{
+	int num_dsc = 0;
+	int pp_idx;
+
+	for (pp_idx = 0; pp_idx < ARRAY_SIZE(global_state->pingpong_to_crtc_id) &&
+	     num_dsc < top->num_dsc; pp_idx++) {
+		if (global_state->pingpong_to_crtc_id[pp_idx] != crtc_id)
+			continue;
+
+		if (!_dpu_rm_dsc_is_fixed(rm, pp_idx) ||
+		    reserved_by_other(global_state->dsc_to_crtc_id, pp_idx, crtc_id))
+			break;
+
+		global_state->dsc_to_crtc_id[pp_idx] = crtc_id;
+		num_dsc++;
+	}
+
+	if (num_dsc < top->num_dsc) {
+		DPU_ERROR("DSC allocation failed num_dsc=%d required=%d\n",
+			  num_dsc, top->num_dsc);
+		return -ENAVAIL;
+	}
+
+	return 0;
+}
+
 static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
 			       struct dpu_global_state *global_state,
 			       uint32_t crtc_id,
@@ -619,6 +674,9 @@ static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
 {
 	if (!top->num_dsc || !top->num_intf)
 		return 0;
+
+	if (_dpu_rm_has_fixed_dsc(rm))
+		return _dpu_rm_dsc_alloc_fixed(rm, global_state, crtc_id, top);
 
 	/*
 	 * Facts:
