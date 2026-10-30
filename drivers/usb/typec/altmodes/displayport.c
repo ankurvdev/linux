@@ -96,6 +96,24 @@ static int dp_altmode_notify(struct dp_altmode *dp)
 	return typec_altmode_notify(dp->alt, conf, &dp->data);
 }
 
+/*
+ * The connection the partner reports in its DP Status. A port that can only
+ * be a DP source has to configure the partner as a DP sink, whatever the
+ * partner reports: the Lenovo ThinkPad Thunderbolt 3 Dock reports a connected
+ * DFP_D (DP source), like the DFP_D capability it claims, but it has only DP
+ * sink pin assignments and waits for a UFP_D configuration.
+ */
+static u8 dp_altmode_connection(struct dp_altmode *dp)
+{
+	u8 con = DP_STATUS_CONNECTION(dp->data.status);
+
+	if (con == DP_STATUS_CON_DFP_D &&
+	    DP_CAP_CAPABILITY(dp->port->vdo) == DP_CAP_DFP_D)
+		return DP_STATUS_CON_UFP_D;
+
+	return con;
+}
+
 static int dp_altmode_configure(struct dp_altmode *dp, u8 con)
 {
 	u8 pin_assign = 0;
@@ -164,7 +182,7 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 	bool configured = !!DP_CONF_GET_PIN_ASSIGN(dp->data.conf);
 	bool hpd = !!(dp->data.status & DP_STATUS_HPD_STATE);
 	bool irq_hpd = !!(dp->data.status & DP_STATUS_IRQ_HPD);
-	u8 con = DP_STATUS_CONNECTION(dp->data.status);
+	u8 con = dp_altmode_connection(dp);
 	int ret = 0;
 
 	if (configured && (dp->data.status & DP_STATUS_SWITCH_TO_USB)) {
@@ -784,11 +802,24 @@ int dp_altmode_probe(struct typec_altmode *alt)
 	 * 5.4.1, Table 5-6, DP Capabilities VDO). A device exposing DP on a
 	 * USB-C receptacle must advertise at least one pin assignment for the
 	 * capability it claims, otherwise Alt Mode can never be configured.
+	 *
+	 * Except: a partner that claims DFP_D but has only DP sink pin
+	 * assignments works as a DP sink with a port that can only be a DP
+	 * source, see dp_altmode_connection(). The Lenovo ThinkPad Thunderbolt
+	 * 3 Dock does that (VDO 0x000c0046).
 	 */
 	if ((cap == DP_CAP_DFP_D && !DP_CAP_PIN_ASSIGN_DFP_D(alt->vdo)) ||
 	    (cap == DP_CAP_UFP_D && !DP_CAP_PIN_ASSIGN_UFP_D(alt->vdo))) {
-		typec_altmode_put_plug(plug);
-		return -ENODEV;
+		if (cap != DP_CAP_DFP_D ||
+		    DP_CAP_CAPABILITY(port->vdo) != DP_CAP_DFP_D ||
+		    !(DP_CAP_PIN_ASSIGN_UFP_D(alt->vdo) &
+		      DP_CAP_PIN_ASSIGN_DFP_D(port->vdo))) {
+			typec_altmode_put_plug(plug);
+			return -ENODEV;
+		}
+		dev_info(&alt->dev,
+			 "DP capabilities %#x claim DFP_D without DP source pin assignments, using it as a DP sink\n",
+			 alt->vdo);
 	}
 
 	dp = devm_kzalloc(&alt->dev, sizeof(*dp), GFP_KERNEL);
