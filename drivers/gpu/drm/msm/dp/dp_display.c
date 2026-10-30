@@ -56,6 +56,7 @@ struct msm_dp_display_private {
 
 	struct mutex plugged_lock;
 	bool plugged;
+	bool sink_ready;
 
 	struct drm_device *drm_dev;
 
@@ -457,6 +458,7 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 			dp->link->sink_count);
 
 	dp->plugged = true;
+	dp->sink_ready = !ret;
 
 	return ret;
 };
@@ -520,6 +522,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 		pm_runtime_put_sync(&pdev->dev);
 		dp->plugged = false;
 	}
+	dp->sink_ready = false;
 
 	return 0;
 }
@@ -1595,7 +1598,13 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 			msm_dp_hpd_plug_handle(dp);
 		} else if (hpd_link_status == ISR_IRQ_HPD_PULSE_COUNT) {
 			msm_dp_irq_hpd_handle(dp);
-		} else {
+		} else if (msm_dp_aux_hpd_is_internal(dp->aux) ||
+			   !dp->sink_ready || !dp->link->sink_count) {
+			/*
+			 * Without the HPD block, "connected" is also reported
+			 * after every detect and for every IRQ_HPD: only plug
+			 * again if no sink is set up.
+			 */
 			msm_dp_hpd_plug_handle(dp);
 		}
 	} else {

@@ -641,6 +641,14 @@ void msm_dp_aux_set_ext_hpd(struct drm_dp_aux *msm_dp_aux, bool connected)
 	aux->ext_hpd_connected = connected;
 }
 
+bool msm_dp_aux_hpd_is_internal(struct drm_dp_aux *msm_dp_aux)
+{
+	struct msm_dp_aux_private *aux =
+		container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
+
+	return aux->hpd_internal;
+}
+
 void msm_dp_aux_hpd_intr_enable(struct drm_dp_aux *msm_dp_aux)
 {
 	struct msm_dp_aux_private *aux =
