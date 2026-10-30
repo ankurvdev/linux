@@ -2489,6 +2489,41 @@ enum typec_orientation typec_get_orientation(struct typec_port *port)
 EXPORT_SYMBOL_GPL(typec_get_orientation);
 
 /**
+ * fwnode_typec_get_orientation - Plug orientation of a USB Type-C connector
+ * @fwnode: The connector's firmware node
+ *
+ * For drivers that are linked to a USB Type-C connector through the firmware
+ * graph, e.g. a DisplayPort controller that has to remap its lanes when the
+ * plug is flipped.
+ *
+ * Returns the orientation of the port registered for @fwnode, or
+ * TYPEC_ORIENTATION_NONE when there is none.
+ */
+static int typec_port_match_fwnode(struct device *dev, const void *fwnode)
+{
+	return is_typec_port(dev) && device_match_fwnode(dev, fwnode);
+}
+
+enum typec_orientation fwnode_typec_get_orientation(struct fwnode_handle *fwnode)
+{
+	enum typec_orientation orientation;
+	struct device *dev;
+
+	if (!fwnode)
+		return TYPEC_ORIENTATION_NONE;
+
+	dev = class_find_device(&typec_class, NULL, fwnode, typec_port_match_fwnode);
+	if (!dev)
+		return TYPEC_ORIENTATION_NONE;
+
+	orientation = typec_get_orientation(to_typec_port(dev));
+	put_device(dev);
+
+	return orientation;
+}
+EXPORT_SYMBOL_GPL(fwnode_typec_get_orientation);
+
+/**
  * typec_set_mode - Set mode of operation for USB Type-C connector
  * @port: USB Type-C connector
  * @mode: Accessory Mode, USB Operation or Safe State
