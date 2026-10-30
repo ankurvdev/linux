@@ -1455,8 +1455,7 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 {
 	struct dpu_hw_blk *hw_ctl[MAX_CHANNELS_PER_CRTC];
 	struct dpu_hw_blk *hw_lm[MAX_CHANNELS_PER_CRTC];
-	struct dpu_hw_blk *hw_dspp[MAX_CHANNELS_PER_CRTC];
-	int i, num_lm, num_ctl, num_dspp;
+	int i, num_lm, num_ctl;
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_global_state *global_state;
 	struct dpu_crtc_state *cstate;
@@ -1491,18 +1490,18 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 					       crtc_state->crtc,
 					       DPU_HW_BLK_LM, hw_lm,
 					       ARRAY_SIZE(hw_lm));
-	num_dspp = dpu_rm_get_assigned_resources(&dpu_kms->rm, global_state,
-						 crtc_state->crtc,
-						 DPU_HW_BLK_DSPP, hw_dspp,
-						 ARRAY_SIZE(hw_dspp));
 
 	for (i = 0; i < num_lm; i++) {
 		int ctl_idx = (i < num_ctl) ? i : (num_ctl-1);
 
 		cstate->mixers[i].hw_lm = to_dpu_hw_mixer(hw_lm[i]);
 		cstate->mixers[i].lm_ctl = to_dpu_hw_ctl(hw_ctl[ctl_idx]);
-		if (i < num_dspp)
-			cstate->mixers[i].hw_dspp = to_dpu_hw_dspp(hw_dspp[i]);
+		/*
+		 * The DSPP in the mixer's path, reserved if colour management
+		 * needs it, otherwise bypassed.
+		 */
+		cstate->mixers[i].hw_dspp =
+			dpu_rm_get_lm_dspp(&dpu_kms->rm, cstate->mixers[i].hw_lm);
 	}
 
 	cstate->num_mixers = num_lm;
