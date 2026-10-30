@@ -22,6 +22,7 @@ void msm_dp_aux_hpd_intr_enable(struct drm_dp_aux *msm_dp_aux);
 void msm_dp_aux_hpd_intr_disable(struct drm_dp_aux *msm_dp_aux);
 u32 msm_dp_aux_get_hpd_intr_status(struct drm_dp_aux *msm_dp_aux);
 u32 msm_dp_aux_is_link_connected(struct drm_dp_aux *msm_dp_aux);
+void msm_dp_aux_set_ext_hpd(struct drm_dp_aux *msm_dp_aux, bool connected);
 
 struct phy;
 struct drm_dp_aux *msm_dp_aux_get(struct device *dev,
