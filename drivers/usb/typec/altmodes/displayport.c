@@ -185,6 +185,9 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 	u8 con = dp_altmode_connection(dp);
 	int ret = 0;
 
+	dev_info(&dp->alt->dev, "DEBUG: status %#010x conf %#010x\n",
+		 dp->data.status, dp->data.conf);
+
 	if (configured && (dp->data.status & DP_STATUS_SWITCH_TO_USB)) {
 		dp->data.conf = 0;
 		dp->data_prime.conf = 0;
@@ -279,6 +282,7 @@ static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
 		return ret;
 	}
 
+	dev_info(&dp->alt->dev, "DEBUG: configure %#010x\n", conf);
 	ret = typec_altmode_vdm(dp->alt, header, &conf, 2);
 	if (ret)
 		dp_altmode_notify(dp);
