@@ -205,6 +205,9 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 				dp->pending_irq_hpd = true;
 		}
 	} else {
+		/* As in dp_altmode_configured(): lanes first, then HPD */
+		if (hpd)
+			dp_altmode_notify(dp);
 		drm_connector_oob_hotplug_event(dp->connector_fwnode,
 						hpd ? connector_status_connected :
 						      connector_status_disconnected);
@@ -219,28 +222,44 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 	return ret;
 }
 
-static int dp_altmode_configured(struct dp_altmode *dp)
+static int dp_altmode_configured(struct dp_altmode *dp, bool acked)
 {
+	int ret;
+
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "configuration");
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "pin_assignment");
+
+	/*
+	 * Switch the muxes (and with them the SBU/AUX lines) to the new
+	 * configuration before signalling HPD: the DRM driver may handle the
+	 * hotplug event synchronously and talk to the sink over AUX right away.
+	 */
+	ret = dp_altmode_notify(dp);
+
 	/*
 	 * If the DFP_D/UFP_D sends a change in HPD when first notifying the
 	 * DisplayPort driver that it is connected, then we wait until
-	 * configuration is complete to signal HPD.
+	 * configuration is complete to signal HPD. Signal the level the
+	 * partner reported; after a NAK the sink stays disconnected, so the
+	 * next Status Update signals HPD again.
 	 */
 	if (dp->pending_hpd) {
+		bool connected = acked && dp->hpd;
+
 		drm_connector_oob_hotplug_event(dp->connector_fwnode,
-						connector_status_connected);
+						connected ? connector_status_connected :
+							    connector_status_disconnected);
+		dp->hpd = connected;
 		sysfs_notify(&dp->alt->dev.kobj, "displayport", "hpd");
-		dp->pending_hpd = false;
-		if (dp->pending_irq_hpd) {
+		if (connected && dp->pending_irq_hpd) {
 			dp->irq_hpd_count++;
 			sysfs_notify(&dp->alt->dev.kobj, "displayport", "irq_hpd");
-			dp->pending_irq_hpd = false;
 		}
+		dp->pending_hpd = false;
+		dp->pending_irq_hpd = false;
 	}
 
-	return dp_altmode_notify(dp);
+	return ret;
 }
 
 static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
@@ -419,6 +438,8 @@ static int dp_altmode_vdm(struct typec_altmode *alt,
 				dp->hpd = false;
 				sysfs_notify(&dp->alt->dev.kobj, "displayport", "hpd");
 			}
+			dp->pending_hpd = false;
+			dp->pending_irq_hpd = false;
 			if (dp->plug_prime)
 				dp->state = DP_STATE_EXIT_PRIME;
 			break;
@@ -429,7 +450,7 @@ static int dp_altmode_vdm(struct typec_altmode *alt,
 			ret = dp_altmode_status_update(dp);
 			break;
 		case DP_CMD_CONFIGURE:
-			ret = dp_altmode_configured(dp);
+			ret = dp_altmode_configured(dp, true);
 			break;
 		default:
 			break;
@@ -442,7 +463,7 @@ static int dp_altmode_vdm(struct typec_altmode *alt,
 			break;
 		case DP_CMD_CONFIGURE:
 			dp->data.conf = 0;
-			ret = dp_altmode_configured(dp);
+			ret = dp_altmode_configured(dp, false);
 			break;
 		default:
 			break;
