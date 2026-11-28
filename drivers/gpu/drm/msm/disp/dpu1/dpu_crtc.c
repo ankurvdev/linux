@@ -604,6 +604,7 @@ static void _dpu_crtc_complete_flip(struct drm_crtc *crtc)
 		drm_crtc_send_vblank_event(crtc, dpu_crtc->event);
 		dpu_crtc->event = NULL;
 	}
+	dpu_crtc->flip_on_te = false;
 	spin_unlock_irqrestore(&dev->event_lock, flags);
 }
 
@@ -651,6 +652,9 @@ void dpu_crtc_vblank_callback(struct drm_crtc *crtc)
 
 	drm_crtc_handle_vblank(crtc);
 	trace_dpu_crtc_vblank_cb(DRMID(crtc));
+
+	if (READ_ONCE(dpu_crtc->flip_on_te))
+		_dpu_crtc_complete_flip(crtc);
 }
 
 static void dpu_crtc_frame_event_work(struct kthread_work *work)
@@ -1086,6 +1090,8 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
+	bool cmd_mode = true;
+	unsigned long flags;
 
 	/*
 	 * If no mixers has been allocated in dpu_crtc_atomic_check(),
@@ -1123,6 +1129,21 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 				crtc->state->encoder_mask) {
 			dpu_encoder_kickoff(encoder);
 			dpu_encoder_start_frame_done_timer(encoder);
+			cmd_mode &= dpu_encoder_get_intf_mode(encoder) == INTF_MODE_CMD;
+		}
+
+		/*
+		 * A command mode panel shows the new frame from the TE at which
+		 * its transfer starts, and the previous framebuffer is idle by
+		 * then. Complete the flip at that TE rather than at pp_done,
+		 * most of a frame later, so that userspace gets a whole frame to
+		 * render the next one. The next commit still waits for pp_done
+		 * in msm_atomic_commit_tail().
+		 */
+		if (cmd_mode) {
+			spin_lock_irqsave(&crtc->dev->event_lock, flags);
+			dpu_crtc->flip_on_te = !!dpu_crtc->event;
+			spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 		}
 	}
 
@@ -1434,8 +1455,7 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 {
 	struct dpu_hw_blk *hw_ctl[MAX_CHANNELS_PER_CRTC];
 	struct dpu_hw_blk *hw_lm[MAX_CHANNELS_PER_CRTC];
-	struct dpu_hw_blk *hw_dspp[MAX_CHANNELS_PER_CRTC];
-	int i, num_lm, num_ctl, num_dspp;
+	int i, num_lm, num_ctl;
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_global_state *global_state;
 	struct dpu_crtc_state *cstate;
@@ -1470,21 +1490,54 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 					       crtc_state->crtc,
 					       DPU_HW_BLK_LM, hw_lm,
 					       ARRAY_SIZE(hw_lm));
-	num_dspp = dpu_rm_get_assigned_resources(&dpu_kms->rm, global_state,
-						 crtc_state->crtc,
-						 DPU_HW_BLK_DSPP, hw_dspp,
-						 ARRAY_SIZE(hw_dspp));
 
 	for (i = 0; i < num_lm; i++) {
 		int ctl_idx = (i < num_ctl) ? i : (num_ctl-1);
 
 		cstate->mixers[i].hw_lm = to_dpu_hw_mixer(hw_lm[i]);
 		cstate->mixers[i].lm_ctl = to_dpu_hw_ctl(hw_ctl[ctl_idx]);
-		if (i < num_dspp)
-			cstate->mixers[i].hw_dspp = to_dpu_hw_dspp(hw_dspp[i]);
+		/*
+		 * The DSPP in the mixer's path, reserved if colour management
+		 * needs it, otherwise bypassed.
+		 */
+		cstate->mixers[i].hw_dspp =
+			dpu_rm_get_lm_dspp(&dpu_kms->rm, cstate->mixers[i].hw_lm);
 	}
 
 	cstate->num_mixers = num_lm;
+
+	return 0;
+}
+
+/*
+ * A colour management change without a modeset must keep the blocks the
+ * encoder was set up with, so only reserve the DSPPs of the mixers in use.
+ */
+static int dpu_crtc_assign_dspps(struct drm_crtc *crtc,
+				 struct drm_crtc_state *crtc_state)
+{
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
+	struct dpu_global_state *global_state;
+	struct dpu_hw_dspp *hw_dspp;
+	int i;
+
+	/* Keep any DSPPs until the next modeset, so that they get bypassed */
+	if (!crtc_state->ctm && !crtc_state->gamma_lut)
+		return 0;
+
+	global_state = dpu_kms_get_global_state(crtc_state->state);
+	if (IS_ERR(global_state))
+		return PTR_ERR(global_state);
+
+	for (i = 0; i < cstate->num_mixers; i++) {
+		hw_dspp = dpu_rm_reserve_dspp(&dpu_kms->rm, global_state, crtc,
+					      cstate->mixers[i].hw_lm);
+		if (IS_ERR(hw_dspp))
+			return PTR_ERR(hw_dspp);
+
+		cstate->mixers[i].hw_dspp = hw_dspp;
+	}
 
 	return 0;
 }
@@ -1535,9 +1588,12 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
 
 	/* don't reallocate resources if only ACTIVE has beeen changed */
-	if (crtc_state->mode_changed || crtc_state->connectors_changed ||
-	    crtc_state->color_mgmt_changed) {
+	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
+		if (rc < 0)
+			return rc;
+	} else if (crtc_state->color_mgmt_changed && crtc_state->enable) {
+		rc = dpu_crtc_assign_dspps(crtc, crtc_state);
 		if (rc < 0)
 			return rc;
 	}

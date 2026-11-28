@@ -615,6 +615,9 @@ static int _dpu_kms_initialize_dsi(struct drm_device *dev,
 
 		info.is_cmd_mode = msm_dsi_is_cmd_mode(priv->kms->dsi[i]);
 
+		if (msm_dsi_get_dsc_config(priv->kms->dsi[i]))
+			dpu_kms->rm.has_dsc_display = true;
+
 		rc = dpu_kms_dsi_set_te_source(&info, priv->kms->dsi[i]);
 		if (rc) {
 			DPU_ERROR("failed to identify TE source for dsi display\n");

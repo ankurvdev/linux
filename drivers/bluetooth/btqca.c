@@ -423,7 +423,8 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				 * enabling software inband sleep
 				 * onto controller side.
 				 */
-				tlv_nvm->data[0] |= 0x80;
+				if (!config->no_sleep)
+					tlv_nvm->data[0] |= 0x80;
 
 				/* UART Baud Rate */
 				if (soc_type == QCA_WCN3950 ||
@@ -441,7 +442,8 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 				/* Sleep enable mask
 				 * enabling deep sleep feature on controller.
 				 */
-				tlv_nvm->data[0] |= 0x01;
+				if (!config->no_sleep)
+					tlv_nvm->data[0] |= 0x01;
 
 				break;
 			}
@@ -687,8 +689,14 @@ static int qca_check_bdaddr(struct hci_dev *hdev, const struct qca_fw_config *co
 	struct sk_buff *skb;
 	int err;
 
-	if (bacmp(&hdev->public_addr, BDADDR_ANY))
+	/* An address configured from userspace (mgmt Set Public Address)
+	 * before the first setup must be programmed again after every
+	 * setup: the NVM download puts the default address back.
+	 */
+	if (bacmp(&hdev->public_addr, BDADDR_ANY)) {
+		hci_set_quirk(hdev, HCI_QUIRK_USE_BDADDR_PROPERTY);
 		return 0;
+	}
 
 	skb = __hci_cmd_sync(hdev, HCI_OP_READ_BD_ADDR, 0, NULL,
 			     HCI_INIT_TIMEOUT);
@@ -749,7 +757,8 @@ static void qca_get_nvm_name_by_board(char *fwname, size_t max_size,
 
 int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   enum qca_btsoc_type soc_type, struct qca_btsoc_version ver,
-		   const char *firmware_name, const char *rampatch_name)
+		   const char *firmware_name, const char *rampatch_name,
+		   bool inband_sleep)
 {
 	struct qca_fw_config config = {};
 	const char *variant = "";
@@ -765,6 +774,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	bt_dev_info(hdev, "QCA controller version 0x%08x", soc_ver);
 
 	config.user_baud_rate = baudrate;
+	config.no_sleep = !inband_sleep;
 
 	/* Firmware files to download are based on ROM version.
 	 * ROM version is derived from last two bytes of soc_ver.

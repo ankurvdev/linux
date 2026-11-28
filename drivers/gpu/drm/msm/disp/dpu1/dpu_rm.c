@@ -235,6 +235,41 @@ static int _dpu_rm_get_lm_peer(struct dpu_rm *rm, int primary_idx)
 	return -EINVAL;
 }
 
+/*
+ * Before DPU 5.0 a DSC block cannot be bound to a PINGPONG: DSC_n is
+ * hard-wired to PINGPONG_n.
+ */
+static bool _dpu_rm_dsc_is_fixed(struct dpu_rm *rm, int dsc_idx)
+{
+	if (dsc_idx < 0 || dsc_idx >= ARRAY_SIZE(rm->dsc_blks) ||
+	    !rm->dsc_blks[dsc_idx])
+		return false;
+
+	return !to_dpu_hw_dsc(rm->dsc_blks[dsc_idx])->ops.dsc_bind_pingpong_blk;
+}
+
+static bool _dpu_rm_has_fixed_dsc(struct dpu_rm *rm)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(rm->dsc_blks); i++)
+		if (rm->dsc_blks[i])
+			return _dpu_rm_dsc_is_fixed(rm, i);
+
+	return false;
+}
+
+static bool _dpu_rm_has_pp_without_fixed_dsc(struct dpu_rm *rm)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(rm->pingpong_blks); i++)
+		if (rm->pingpong_blks[i] && !_dpu_rm_dsc_is_fixed(rm, i))
+			return true;
+
+	return false;
+}
+
 static int _dpu_rm_reserve_cwb_mux_and_pingpongs(struct dpu_rm *rm,
 						 struct dpu_global_state *global_state,
 						 uint32_t crtc_id,
@@ -301,14 +336,15 @@ static int _dpu_rm_reserve_cwb_mux_and_pingpongs(struct dpu_rm *rm,
  * @pp_idx: output parameter, index of pingpong block attached to the layer
  *      mixer in rm->pingpong_blks[].
  * @dspp_idx: output parameter, index of dspp block attached to the layer
- *      mixer in rm->dspp_blks[].
+ *      mixer in rm->dspp_blks[], or -1 if none is used.
  * @topology:  selected topology for the display
+ * @keep_dsc_pps: reject the mixer if its pingpong has a hard-wired DSC
  * Return: true if lm matches all requirements, false otherwise
  */
 static bool _dpu_rm_check_lm_and_get_connected_blks(struct dpu_rm *rm,
 		struct dpu_global_state *global_state,
 		uint32_t crtc_id, int lm_idx, int *pp_idx, int *dspp_idx,
-		struct msm_display_topology *topology)
+		struct msm_display_topology *topology, bool keep_dsc_pps)
 {
 	const struct dpu_lm_cfg *lm_cfg;
 	int idx;
@@ -330,13 +366,26 @@ static bool _dpu_rm_check_lm_and_get_connected_blks(struct dpu_rm *rm,
 		DPU_DEBUG("LM_%d PP_%d already reserved\n", lm_idx, idx);
 		return false;
 	}
+
+	if (keep_dsc_pps && _dpu_rm_dsc_is_fixed(rm, idx)) {
+		DPU_DEBUG("LM_%d PP_%d kept for DSC\n", lm_idx, idx);
+		return false;
+	}
 	*pp_idx = idx;
 
+	*dspp_idx = -1;
 	if (!topology->num_dspp)
 		return true;
 
 	idx = lm_cfg->dspp - DSPP_0;
 	if (idx < 0 || idx >= ARRAY_SIZE(rm->dspp_blks) || !rm->dspp_blks[idx]) {
+		/*
+		 * The mixers left to a display without DSC may have no DSPP:
+		 * its colour management is then ignored rather than refused.
+		 */
+		if (keep_dsc_pps)
+			return true;
+
 		DPU_ERROR("LM_%d, invalid DSPP_%d\n", lm_idx, idx);
 		return false;
 	}
@@ -358,13 +407,22 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
 {
 	int lm_idx[MAX_BLOCKS];
 	int pp_idx[MAX_BLOCKS];
-	int dspp_idx[MAX_BLOCKS] = {0};
+	int dspp_idx[MAX_BLOCKS];
 	int i, lm_count = 0;
+	bool keep_dsc_pps;
 
 	if (!topology->num_lm) {
 		DPU_ERROR("zero LMs in topology\n");
 		return -EINVAL;
 	}
+
+	/*
+	 * A DSC display can only use the PINGPONGs of hard-wired DSCs, so a
+	 * display without DSC leaves those free when there are others.
+	 */
+	keep_dsc_pps = !topology->num_dsc && rm->has_dsc_display &&
+		       _dpu_rm_has_fixed_dsc(rm) &&
+		       _dpu_rm_has_pp_without_fixed_dsc(rm);
 
 	/* Find a primary mixer */
 	for (i = 0; i < ARRAY_SIZE(rm->mixer_blks) &&
@@ -381,7 +439,7 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
 
 		if (!_dpu_rm_check_lm_and_get_connected_blks(rm, global_state,
 				crtc_id, i, &pp_idx[lm_count],
-				&dspp_idx[lm_count], topology)) {
+				&dspp_idx[lm_count], topology, keep_dsc_pps)) {
 			continue;
 		}
 
@@ -401,7 +459,7 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
 			if (!_dpu_rm_check_lm_and_get_connected_blks(rm,
 					global_state, crtc_id, j,
 					&pp_idx[lm_count], &dspp_idx[lm_count],
-					topology)) {
+					topology, keep_dsc_pps)) {
 				continue;
 			}
 
@@ -418,8 +476,8 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
 	for (i = 0; i < lm_count; i++) {
 		global_state->mixer_to_crtc_id[lm_idx[i]] = crtc_id;
 		global_state->pingpong_to_crtc_id[pp_idx[i]] = crtc_id;
-		global_state->dspp_to_crtc_id[dspp_idx[i]] =
-			topology->num_dspp ? crtc_id : 0;
+		if (dspp_idx[i] >= 0)
+			global_state->dspp_to_crtc_id[dspp_idx[i]] = crtc_id;
 
 		trace_dpu_rm_reserve_lms(lm_idx[i] + LM_0, crtc_id,
 					 pp_idx[i] + PINGPONG_0);
@@ -612,6 +670,37 @@ static int _dpu_rm_dsc_alloc_pair(struct dpu_rm *rm,
 	return 0;
 }
 
+/* Hard-wired DSCs: each PINGPONG of the CRTC uses the DSC with its index */
+static int _dpu_rm_dsc_alloc_fixed(struct dpu_rm *rm,
+				   struct dpu_global_state *global_state,
+				   uint32_t crtc_id,
+				   const struct msm_display_topology *top)
+{
+	int num_dsc = 0;
+	int pp_idx;
+
+	for (pp_idx = 0; pp_idx < ARRAY_SIZE(global_state->pingpong_to_crtc_id) &&
+	     num_dsc < top->num_dsc; pp_idx++) {
+		if (global_state->pingpong_to_crtc_id[pp_idx] != crtc_id)
+			continue;
+
+		if (!_dpu_rm_dsc_is_fixed(rm, pp_idx) ||
+		    reserved_by_other(global_state->dsc_to_crtc_id, pp_idx, crtc_id))
+			break;
+
+		global_state->dsc_to_crtc_id[pp_idx] = crtc_id;
+		num_dsc++;
+	}
+
+	if (num_dsc < top->num_dsc) {
+		DPU_ERROR("DSC allocation failed num_dsc=%d required=%d\n",
+			  num_dsc, top->num_dsc);
+		return -ENAVAIL;
+	}
+
+	return 0;
+}
+
 static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
 			       struct dpu_global_state *global_state,
 			       uint32_t crtc_id,
@@ -619,6 +708,9 @@ static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
 {
 	if (!top->num_dsc || !top->num_intf)
 		return 0;
+
+	if (_dpu_rm_has_fixed_dsc(rm))
+		return _dpu_rm_dsc_alloc_fixed(rm, global_state, crtc_id, top);
 
 	/*
 	 * Facts:
@@ -783,6 +875,55 @@ int dpu_rm_reserve(
 		DPU_ERROR("failed to reserve hw resources: %d\n", ret);
 
 	return ret;
+}
+
+/**
+ * dpu_rm_reserve_dspp - Reserve the DSPP wired to a layer mixer that the
+ *	CRTC already uses
+ * @rm: DPU Resource Manager handle
+ * @global_state: private global state
+ * @crtc: DRM CRTC handle
+ * @lm: layer mixer reserved for the CRTC
+ *
+ * Return: the DSPP, NULL if the mixer has none, or ERR_PTR(-ENAVAIL) if
+ *	another CRTC uses it.
+ */
+struct dpu_hw_dspp *dpu_rm_reserve_dspp(struct dpu_rm *rm,
+					struct dpu_global_state *global_state,
+					struct drm_crtc *crtc,
+					struct dpu_hw_mixer *lm)
+{
+	struct dpu_hw_dspp *hw_dspp = dpu_rm_get_lm_dspp(rm, lm);
+	int idx;
+
+	if (!hw_dspp)
+		return NULL;
+
+	idx = lm->cap->dspp - DSPP_0;
+	if (reserved_by_other(global_state->dspp_to_crtc_id, idx, crtc->base.id))
+		return ERR_PTR(-ENAVAIL);
+
+	global_state->dspp_to_crtc_id[idx] = crtc->base.id;
+
+	return hw_dspp;
+}
+
+/**
+ * dpu_rm_get_lm_dspp - Return the DSPP wired to a layer mixer
+ * @rm: DPU Resource Manager handle
+ * @lm: layer mixer
+ *
+ * Return: the DSPP, or NULL if the mixer has none.
+ */
+struct dpu_hw_dspp *dpu_rm_get_lm_dspp(struct dpu_rm *rm,
+				       struct dpu_hw_mixer *lm)
+{
+	int idx = lm->cap->dspp - DSPP_0;
+
+	if (idx < 0 || idx >= ARRAY_SIZE(rm->dspp_blks) || !rm->dspp_blks[idx])
+		return NULL;
+
+	return to_dpu_hw_dspp(rm->dspp_blks[idx]);
 }
 
 static struct dpu_hw_sspp *dpu_rm_try_sspp(struct dpu_rm *rm,

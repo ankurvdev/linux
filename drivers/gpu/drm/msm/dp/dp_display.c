@@ -12,6 +12,7 @@
 #include <linux/phy/phy.h>
 #include <linux/delay.h>
 #include <linux/string_choices.h>
+#include <linux/usb/typec.h>
 #include <drm/display/drm_dp_aux_bus.h>
 #include <drm/display/drm_hdmi_audio_helper.h>
 #include <drm/drm_edid.h>
@@ -55,6 +56,7 @@ struct msm_dp_display_private {
 
 	struct mutex plugged_lock;
 	bool plugged;
+	bool sink_ready;
 
 	struct drm_device *drm_dev;
 
@@ -73,6 +75,7 @@ struct msm_dp_display_private {
 	u32 hpd_isr_status;
 
 	bool wide_bus_supported;
+	bool typec_lane_flip;
 
 	struct msm_dp_audio *audio;
 
@@ -93,6 +96,8 @@ struct msm_dp_desc {
 	phys_addr_t io_start;
 	unsigned int id;
 	bool wide_bus_supported;
+	/* The PHY cannot swap the lanes of a flipped USB-C plug */
+	bool typec_lane_flip;
 };
 
 static const struct msm_dp_desc msm_dp_desc_glymur[] = {
@@ -113,6 +118,11 @@ static const struct msm_dp_desc msm_dp_desc_sa8775p[] = {
 
 static const struct msm_dp_desc msm_dp_desc_sdm845[] = {
 	{ .io_start = 0x0ae90000, .id = MSM_DP_CONTROLLER_0 },
+	{}
+};
+
+static const struct msm_dp_desc msm_dp_desc_msm8998[] = {
+	{ .io_start = 0x0c990000, .id = MSM_DP_CONTROLLER_0, .typec_lane_flip = true },
 	{}
 };
 
@@ -161,6 +171,7 @@ static const struct msm_dp_desc msm_dp_desc_x1e80100[] = {
 
 static const struct of_device_id msm_dp_dt_match[] = {
 	{ .compatible = "qcom,glymur-dp", .data = &msm_dp_desc_glymur },
+	{ .compatible = "qcom,msm8998-dp", .data = &msm_dp_desc_msm8998 },
 	{ .compatible = "qcom,sa8775p-dp", .data = &msm_dp_desc_sa8775p },
 	{ .compatible = "qcom,sc7180-dp", .data = &msm_dp_desc_sc7180 },
 	{ .compatible = "qcom,sc7280-dp", .data = &msm_dp_desc_sc7280 },
@@ -400,6 +411,23 @@ static int msm_dp_display_handle_irq_hpd(struct msm_dp_display_private *dp)
 	return 0;
 }
 
+/*
+ * Controllers whose PHY cannot swap the lanes of a flipped USB-C plug remap
+ * them in the lane mapping instead, based on the orientation of the connector
+ * that the next bridge (e.g. the HPD bridge of the Type-C port) stands for.
+ */
+static bool msm_dp_display_lanes_flipped(struct msm_dp_display_private *dp)
+{
+	struct drm_bridge *next = dp->msm_dp_display.next_bridge;
+
+	if (!IS_ENABLED(CONFIG_TYPEC) || !dp->typec_lane_flip ||
+	    !next || !next->of_node)
+		return false;
+
+	return fwnode_typec_get_orientation(of_fwnode_handle(next->of_node)) ==
+	       TYPEC_ORIENTATION_REVERSE;
+}
+
 static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 {
 	int ret;
@@ -421,6 +449,8 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 
 	msm_dp_display_host_phy_init(dp);
 
+	dp->ctrl->lanes_flipped = msm_dp_display_lanes_flipped(dp);
+
 	ret = msm_dp_display_process_hpd_high(dp);
 
 	drm_dbg_dp(dp->drm_dev, "After, type=%d sink_count=%d\n",
@@ -428,6 +458,7 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 			dp->link->sink_count);
 
 	dp->plugged = true;
+	dp->sink_ready = !ret;
 
 	return ret;
 };
@@ -491,6 +522,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 		pm_runtime_put_sync(&pdev->dev);
 		dp->plugged = false;
 	}
+	dp->sink_ready = false;
 
 	return 0;
 }
@@ -639,6 +671,8 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 
 	if (!msm_dp_display->power_on) {
 		msm_dp_display_host_phy_init(dp);
+		/* wake the sink up from D3, see msm_dp_display_disable() */
+		msm_dp_link_psm_config(dp->link, &dp->panel->link_info, false);
 		force_link_train = true;
 	}
 
@@ -722,9 +756,12 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 
 	msm_dp_ctrl_off_pixel_clk(dp->ctrl);
 
-	/* dongle is still connected but sinks are disconnected */
-	if (dp->link->sink_count == 0)
-		msm_dp_link_psm_config(dp->link, &msm_dp_panel->link_info, true);
+	/*
+	 * Put the sink into D3 before the link goes down, whether a dongle is
+	 * left without sinks or a sink stays connected: some sinks otherwise
+	 * keep requesting attention with IRQ_HPD for the lost link.
+	 */
+	msm_dp_link_psm_config(dp->link, &msm_dp_panel->link_info, true);
 
 	msm_dp_ctrl_off_link(dp->ctrl, msm_dp_panel);
 
@@ -1214,6 +1251,7 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 	dp->id = desc->id;
 	dp->msm_dp_display.connector_type = msm_dp_display_get_connector_type(pdev, desc);
 	dp->wide_bus_supported = desc->wide_bus_supported;
+	dp->typec_lane_flip = desc->typec_lane_flip;
 	dp->msm_dp_display.is_edp =
 		(dp->msm_dp_display.connector_type == DRM_MODE_CONNECTOR_eDP);
 	dp->hpd_isr_status = 0;
@@ -1547,6 +1585,8 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
 	u32 hpd_link_status = 0;
 
+	msm_dp_aux_set_ext_hpd(dp->aux, status == connector_status_connected);
+
 	if (pm_runtime_resume_and_get(&msm_dp_display->pdev->dev)) {
 		DRM_ERROR("failed to pm_runtime_resume\n");
 		return;
@@ -1563,7 +1603,13 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 			msm_dp_hpd_plug_handle(dp);
 		} else if (hpd_link_status == ISR_IRQ_HPD_PULSE_COUNT) {
 			msm_dp_irq_hpd_handle(dp);
-		} else {
+		} else if (msm_dp_aux_hpd_is_internal(dp->aux) ||
+			   !dp->sink_ready || !dp->link->sink_count) {
+			/*
+			 * Without the HPD block, "connected" is also reported
+			 * after every detect and for every IRQ_HPD: only plug
+			 * again if no sink is set up.
+			 */
 			msm_dp_hpd_plug_handle(dp);
 		}
 	} else {

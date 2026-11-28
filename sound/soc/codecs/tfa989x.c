@@ -26,6 +26,7 @@
 #define TFA989X_I2SREG_I2SSR		12	/* sample rate */
 #define TFA989X_I2SREG_I2SSR_MSK	GENMASK(15, 12)
 #define TFA989X_BAT_PROT		0x05
+#define TFA989X_BAT_PROT_BSSBY		15	/* bypass battery protection clipper */
 #define TFA989X_AUDIO_CTR		0x06
 #define TFA989X_DCDCBOOST		0x07
 #define TFA989X_SPKR_CALIBRATION	0x08
@@ -48,6 +49,7 @@
 #define TFA989X_CURRENTSENSE4		0x49
 
 #define TFA9890_REVISION		0x80
+#define TFA9891_REVISION		0x92
 #define TFA9895_REVISION		0x12
 #define TFA9897_REVISION		0x97
 
@@ -214,6 +216,40 @@ static int tfa9890_init(struct regmap *regmap)
 static const struct tfa989x_rev tfa9890_rev = {
 	.rev	= TFA9890_REVISION,
 	.init	= tfa9890_init,
+};
+
+static const struct reg_sequence tfa9891_reg_init[] = {
+	/* Same values as the NXP tfa98xx driver (generated code version 18.0) */
+	{ TFA989X_SYS_CTRL, 0x025d },
+	{ 0x10, 0x0018 },	/* PDM_CTRL: I2S input, PDM outputs off */
+	{ 0x22, 0x0003 },	/* CTRL_SAAM_PGA */
+	{ 0x25, 0x0001 },	/* MISC_CTRL */
+	{ TFA989X_CURRENTSENSE1, 0x0000 },
+	{ 0x55, 0x3ffb },
+};
+
+static int tfa9891_init(struct regmap *regmap)
+{
+	int ret;
+
+	ret = regmap_multi_reg_write(regmap, tfa9891_reg_init,
+				     ARRAY_SIZE(tfa9891_reg_init));
+	if (ret)
+		return ret;
+
+	/*
+	 * The battery protection clipper is normally reset and managed by the
+	 * CoolFlux DSP. With the DSP bypassed, bypass the clipper as well, like
+	 * the "bypass" profile of NXP's TFA9891 container does (CHSA = 0,
+	 * BSSBY = 1).
+	 */
+	return regmap_set_bits(regmap, TFA989X_BAT_PROT,
+			       BIT(TFA989X_BAT_PROT_BSSBY));
+}
+
+static const struct tfa989x_rev tfa9891_rev = {
+	.rev	= TFA9891_REVISION,
+	.init	= tfa9891_init,
 };
 
 static const struct reg_sequence tfa9895_reg_init[] = {
@@ -405,6 +441,7 @@ static int tfa989x_i2c_probe(struct i2c_client *i2c)
 
 static const struct of_device_id tfa989x_of_match[] = {
 	{ .compatible = "nxp,tfa9890", .data = &tfa9890_rev },
+	{ .compatible = "nxp,tfa9891", .data = &tfa9891_rev },
 	{ .compatible = "nxp,tfa9895", .data = &tfa9895_rev },
 	{ .compatible = "nxp,tfa9897", .data = &tfa9897_rev },
 	{ }

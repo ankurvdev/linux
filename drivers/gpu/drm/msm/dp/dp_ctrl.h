@@ -12,6 +12,7 @@
 
 struct msm_dp_ctrl {
 	bool wide_bus_en;
+	bool lanes_flipped;
 };
 
 struct phy;

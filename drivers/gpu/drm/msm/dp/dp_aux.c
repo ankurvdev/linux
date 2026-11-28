@@ -40,6 +40,8 @@ struct msm_dp_aux_private {
 	bool initted;
 	bool is_edp;
 	bool enable_xfers;
+	bool hpd_internal;
+	bool ext_hpd_connected;
 	u32 offset;
 	u32 segment;
 
@@ -606,6 +608,7 @@ void msm_dp_aux_hpd_enable(struct drm_dp_aux *msm_dp_aux)
 
 	/* Enable HPD */
 	msm_dp_write_aux(aux, REG_DP_DP_HPD_CTRL, DP_DP_HPD_CTRL_HPD_EN);
+	aux->hpd_internal = true;
 }
 
 void msm_dp_aux_hpd_disable(struct drm_dp_aux *msm_dp_aux)
@@ -619,6 +622,31 @@ void msm_dp_aux_hpd_disable(struct drm_dp_aux *msm_dp_aux)
 	msm_dp_write_aux(aux, REG_DP_DP_HPD_REFTIMER, reg);
 
 	msm_dp_write_aux(aux, REG_DP_DP_HPD_CTRL, 0);
+}
+
+/**
+ * msm_dp_aux_set_ext_hpd() - record the HPD state reported from outside
+ * @msm_dp_aux: DP AUX
+ * @connected: whether the sink is connected
+ *
+ * When HPD comes from a next bridge (e.g. USB-C DisplayPort alt mode), the
+ * controller's HPD block is never enabled and its state machine never leaves
+ * DISCONNECTED. msm_dp_aux_is_link_connected() then reports this state.
+ */
+void msm_dp_aux_set_ext_hpd(struct drm_dp_aux *msm_dp_aux, bool connected)
+{
+	struct msm_dp_aux_private *aux =
+		container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
+
+	aux->ext_hpd_connected = connected;
+}
+
+bool msm_dp_aux_hpd_is_internal(struct drm_dp_aux *msm_dp_aux)
+{
+	struct msm_dp_aux_private *aux =
+		container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
+
+	return aux->hpd_internal;
 }
 
 void msm_dp_aux_hpd_intr_enable(struct drm_dp_aux *msm_dp_aux)
@@ -671,6 +699,10 @@ u32 msm_dp_aux_is_link_connected(struct drm_dp_aux *msm_dp_aux)
 	struct msm_dp_aux_private *aux =
 		container_of(msm_dp_aux, struct msm_dp_aux_private, msm_dp_aux);
 	u32 status;
+
+	if (!aux->hpd_internal)
+		return aux->ext_hpd_connected ?
+		       DP_DP_HPD_STATE_STATUS_CONNECTED >> DP_DP_HPD_STATE_STATUS_BITS_SHIFT : 0;
 
 	status = msm_dp_read_aux(aux, REG_DP_DP_HPD_INT_STATUS);
 	status >>= DP_DP_HPD_STATE_STATUS_BITS_SHIFT;

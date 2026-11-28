@@ -451,12 +451,21 @@ static void msm_dp_ctrl_config_ctrl_link(struct msm_dp_ctrl_private *ctrl,
 static void msm_dp_ctrl_lane_mapping(struct msm_dp_ctrl_private *ctrl)
 {
 	u32 *lane_map = ctrl->link->lane_map;
+	u32 map[4];
 	u32 ln_mapping;
+	int i;
 
-	ln_mapping = lane_map[0] << LANE0_MAPPING_SHIFT;
-	ln_mapping |= lane_map[1] << LANE1_MAPPING_SHIFT;
-	ln_mapping |= lane_map[2] << LANE2_MAPPING_SHIFT;
-	ln_mapping |= lane_map[3] << LANE3_MAPPING_SHIFT;
+	/* A flipped USB-C plug swaps lanes 0 and 3, and 1 and 2 */
+	for (i = 0; i < ARRAY_SIZE(map); i++)
+		map[i] = ctrl->msm_dp_ctrl.lanes_flipped ? 3 - lane_map[i] : lane_map[i];
+
+	ln_mapping = map[0] << LANE0_MAPPING_SHIFT;
+	ln_mapping |= map[1] << LANE1_MAPPING_SHIFT;
+	ln_mapping |= map[2] << LANE2_MAPPING_SHIFT;
+	ln_mapping |= map[3] << LANE3_MAPPING_SHIFT;
+
+	drm_dbg_dp(ctrl->drm_dev, "lane mapping %#x%s\n", ln_mapping,
+		   ctrl->msm_dp_ctrl.lanes_flipped ? " (flipped plug)" : "");
 
 	msm_dp_write_link(ctrl, REG_DP_LOGICAL2PHYSICAL_LANE_MAPPING,
 			ln_mapping);
@@ -1715,6 +1724,7 @@ static int msm_dp_ctrl_setup_main_link(struct msm_dp_ctrl_private *ctrl,
 	int ret = 0;
 
 	msm_dp_ctrl_mainlink_enable(ctrl);
+	msm_dp_ctrl_lane_mapping(ctrl);
 
 	if (ctrl->link->sink_request & DP_TEST_LINK_PHY_TEST_PATTERN)
 		return ret;

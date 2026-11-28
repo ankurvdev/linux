@@ -12,6 +12,8 @@
 #include "dpu_hw_top.h"
 
 struct dpu_global_state;
+struct dpu_hw_dspp;
+struct dpu_hw_mixer;
 
 /**
  * struct dpu_rm - DPU dynamic hardware resource manager
@@ -25,6 +27,7 @@ struct dpu_global_state;
  * @hw_sspp: array of sspp hardware resources
  * @cdm_blk: cdm hardware resource
  * @has_legacy_ctls: DPU uses pre-ACTIVE CTL blocks.
+ * @has_dsc_display: a DSI display uses DSC.
  */
 struct dpu_rm {
 	struct dpu_hw_blk *pingpong_blks[PINGPONG_MAX - PINGPONG_0];
@@ -39,6 +42,7 @@ struct dpu_rm {
 	struct dpu_hw_sspp *hw_sspp[SSPP_MAX - SSPP_NONE];
 	struct dpu_hw_blk *cdm_blk;
 	bool has_legacy_ctls;
+	bool has_dsc_display;
 };
 
 struct dpu_rm_sspp_requirements {
@@ -79,6 +83,14 @@ int dpu_rm_reserve(struct dpu_rm *rm,
 
 void dpu_rm_release(struct dpu_global_state *global_state,
 		struct drm_crtc *crtc);
+
+struct dpu_hw_dspp *dpu_rm_reserve_dspp(struct dpu_rm *rm,
+					struct dpu_global_state *global_state,
+					struct drm_crtc *crtc,
+					struct dpu_hw_mixer *lm);
+
+struct dpu_hw_dspp *dpu_rm_get_lm_dspp(struct dpu_rm *rm,
+				       struct dpu_hw_mixer *lm);
 
 struct dpu_hw_sspp *dpu_rm_reserve_sspp(struct dpu_rm *rm,
 					struct dpu_global_state *global_state,

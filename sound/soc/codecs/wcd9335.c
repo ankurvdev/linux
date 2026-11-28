@@ -2496,6 +2496,14 @@ static const struct snd_soc_dapm_route wcd9335_audio_map[] = {
 	{"ADC4", NULL, "AMIC4"},
 	{"ADC5", NULL, "AMIC5"},
 	{"ADC6", NULL, "AMIC6"},
+
+	/* DMIC Connections */
+	{"DMIC0", NULL, "DMIC0 Pin"},
+	{"DMIC1", NULL, "DMIC1 Pin"},
+	{"DMIC2", NULL, "DMIC2 Pin"},
+	{"DMIC3", NULL, "DMIC3 Pin"},
+	{"DMIC4", NULL, "DMIC4 Pin"},
+	{"DMIC5", NULL, "DMIC5 Pin"},
 };
 
 static int wcd9335_micbias_control(struct snd_soc_component *component,
@@ -4546,6 +4554,12 @@ static const struct snd_soc_dapm_widget wcd9335_dapm_widgets[] = {
 	SND_SOC_DAPM_INPUT("AMIC4"),
 	SND_SOC_DAPM_INPUT("AMIC5"),
 	SND_SOC_DAPM_INPUT("AMIC6"),
+	SND_SOC_DAPM_INPUT("DMIC0 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC1 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC2 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC3 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC4 Pin"),
+	SND_SOC_DAPM_INPUT("DMIC5 Pin"),
 
 	SND_SOC_DAPM_AIF_OUT_E("AIF1 CAP", "AIF1 Capture", 0, SND_SOC_NOPM,
 		AIF1_CAP, 0, wcd9335_codec_enable_slim,
@@ -5103,6 +5117,11 @@ static void wcd9335_put_device_action(void *data)
 	put_device(dev);
 }
 
+static void wcd9335_regmap_exit(void *data)
+{
+	regmap_exit(data);
+}
+
 static int wcd9335_slim_status(struct slim_device *sdev,
 			       enum slim_device_status status)
 {
@@ -5110,6 +5129,10 @@ static int wcd9335_slim_status(struct slim_device *sdev,
 	struct device_node *ifc_dev_np;
 	struct wcd9335_codec *wcd;
 	int ret;
+
+	/* Set up the codec when it appears on the bus, ignore it going away */
+	if (status != SLIM_DEVICE_STATUS_UP)
+		return 0;
 
 	wcd = dev_get_drvdata(dev);
 
@@ -5134,7 +5157,7 @@ static int wcd9335_slim_status(struct slim_device *sdev,
 
 	slim_get_logical_addr(wcd->slim_ifc_dev);
 
-	wcd->regmap = regmap_init_slimbus(sdev, &wcd9335_regmap_config);
+	wcd->regmap = devm_regmap_init_slimbus(sdev, &wcd9335_regmap_config);
 	if (IS_ERR(wcd->regmap)) {
 		put_device(&wcd->slim_ifc_dev->dev);
 		return dev_err_probe(dev, PTR_ERR(wcd->regmap),
@@ -5148,6 +5171,15 @@ static int wcd9335_slim_status(struct slim_device *sdev,
 		return dev_err_probe(dev, PTR_ERR(wcd->if_regmap),
 				     "Failed to allocate ifc register map\n");
 	}
+
+	/*
+	 * The interface device has no driver of its own: tie its register map
+	 * to the codec so that it goes away when the codec is unbound.
+	 */
+	ret = devm_add_action_or_reset(dev, wcd9335_regmap_exit,
+				       wcd->if_regmap);
+	if (ret)
+		return ret;
 
 	ret = wcd9335_bring_up(wcd);
 	if (ret) {
