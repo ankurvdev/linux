@@ -256,7 +256,7 @@ struct msm_gem_object {
 	 * reference loop is harmless in this case.)
 	 *
 	 * When the @vma_ref drops to zero, then kms->vm VMA will be
-	 * torn down.
+	 * torn down, and the gpu->vm VMA when all contexts share that VM.
 	 */
 	atomic_t vma_ref;
 };

@@ -538,11 +538,19 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
 	if (!hw_ctl)
 		return 0;
 
+	/*
+	 * Only wait for the bits of this commit: a CTL can carry a flush bit
+	 * that never clears, e.g. one a command mode encoder left for its
+	 * interface before the CTL was assigned to this one.
+	 */
 	ret = wait_event_timeout(phys_enc->pending_kickoff_wq,
-		(hw_ctl->ops.get_flush_register(hw_ctl) == 0),
+		!(hw_ctl->ops.get_flush_register(hw_ctl) &
+		  hw_ctl->ops.get_pending_flush(hw_ctl)),
 		msecs_to_jiffies(50));
 	if (ret <= 0) {
-		DPU_ERROR("vblank timeout: %x\n", hw_ctl->ops.get_flush_register(hw_ctl));
+		DPU_ERROR("vblank timeout: flush %x pending %x\n",
+			  hw_ctl->ops.get_flush_register(hw_ctl),
+			  hw_ctl->ops.get_pending_flush(hw_ctl));
 		return -ETIMEDOUT;
 	}
 

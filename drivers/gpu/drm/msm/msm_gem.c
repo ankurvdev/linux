@@ -76,12 +76,13 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 		return;
 
 	/*
-	 * Without per-process pagetables all contexts share the GPU's global
-	 * VM, so other processes may still use this VMA at the iova they
-	 * already have (e.g. a compositor drawing the last frame of a client
-	 * that just exited).  It is torn down when the object is freed.
+	 * Without per-process pagetables all contexts share the GPU's VM, so
+	 * other processes may still use this VMA at the iova they already
+	 * have (e.g. a compositor drawing the last frame of a client that
+	 * just exited).  msm_gem_vma_put() tears it down once no file,
+	 * dma-buf or framebuffer uses the object any more.
 	 */
-	if (ctx->vm == priv->gpu->vm)
+	if (priv->gpu && priv->gpu->vm_shared && ctx->vm == priv->gpu->vm)
 		return;
 
 	/*
@@ -97,7 +98,7 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 }
 
 /*
- * Get/put for kms->vm VMA
+ * Get/put for kms->vm VMA, and for the gpu->vm VMA when that VM is shared
  */
 
 void msm_gem_vma_get(struct drm_gem_object *obj)
@@ -108,16 +109,24 @@ void msm_gem_vma_get(struct drm_gem_object *obj)
 void msm_gem_vma_put(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
+	struct drm_exec exec;
 
 	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
 		return;
+
+	if (priv->gpu && priv->gpu->vm_shared &&
+	    !list_empty(&obj->gpuva.list)) {
+		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
+				      MAX_SCHEDULE_TIMEOUT);
+		msm_gem_lock_vm_and_obj(&exec, obj, priv->gpu->vm);
+		put_iova_spaces(obj, priv->gpu->vm, true, "vma_put");
+		drm_exec_fini(&exec);     /* drop locks */
+	}
 
 	if (!priv->kms)
 		return;
 
 #ifdef CONFIG_DRM_MSM_KMS
-	struct drm_exec exec;
-
 	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
 	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
 	drm_exec_fini(&exec);     /* drop locks */
