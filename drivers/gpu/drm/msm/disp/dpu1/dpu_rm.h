@@ -84,6 +84,9 @@ int dpu_rm_reserve(struct dpu_rm *rm,
 void dpu_rm_release(struct dpu_global_state *global_state,
 		struct drm_crtc *crtc);
 
+bool dpu_rm_keep_dsc_pps(struct dpu_rm *rm,
+			 const struct msm_display_topology *top);
+
 struct dpu_hw_dspp *dpu_rm_reserve_dspp(struct dpu_rm *rm,
 					struct dpu_global_state *global_state,
 					struct drm_crtc *crtc,

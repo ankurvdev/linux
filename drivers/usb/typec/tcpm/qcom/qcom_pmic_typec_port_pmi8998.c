@@ -284,6 +284,8 @@ static int pmi8998_set_cc(struct tcpc_dev *tcpc, enum typec_cc_status cc)
 		role = UFP_EN_CMD;
 		break;
 	case TYPEC_CC_OPEN:
+		role = TYPEC_DISABLE_CMD;
+		break;
 	case TYPEC_CC_RP_DEF:
 	case TYPEC_CC_RP_1_5:
 	case TYPEC_CC_RP_3_0:

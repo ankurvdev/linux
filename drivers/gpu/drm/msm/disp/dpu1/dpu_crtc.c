@@ -1519,12 +1519,21 @@ static int dpu_crtc_assign_dspps(struct drm_crtc *crtc,
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc_state);
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_global_state *global_state;
+	struct msm_display_topology topology;
 	struct dpu_hw_dspp *hw_dspp;
 	int i;
 
 	/* Keep any DSPPs until the next modeset, so that they get bypassed */
 	if (!crtc_state->ctm && !crtc_state->gamma_lut)
 		return 0;
+
+	/* As in a full reservation: all mixers get a DSPP, unless optional */
+	topology = dpu_crtc_get_topology(crtc, dpu_kms, crtc_state);
+	if (!dpu_rm_keep_dsc_pps(&dpu_kms->rm, &topology))
+		for (i = 0; i < cstate->num_mixers; i++)
+			if (!dpu_rm_get_lm_dspp(&dpu_kms->rm,
+						cstate->mixers[i].hw_lm))
+				return -ENAVAIL;
 
 	global_state = dpu_kms_get_global_state(crtc_state->state);
 	if (IS_ERR(global_state))

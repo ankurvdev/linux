@@ -57,6 +57,7 @@ struct msm_dp_display_private {
 	struct mutex plugged_lock;
 	bool plugged;
 	bool sink_ready;
+	struct task_struct *detect_task;
 
 	struct drm_device *drm_dev;
 
@@ -458,7 +459,7 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 			dp->link->sink_count);
 
 	dp->plugged = true;
-	dp->sink_ready = !ret;
+	dp->sink_ready = !ret && dp->msm_dp_display.connector->edid_blob_ptr;
 
 	return ret;
 };
@@ -490,6 +491,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 			dp->link->sink_count);
 
 	guard(mutex)(&dp->plugged_lock);
+	dp->sink_ready = false;
 	if (!dp->plugged)
 		return 0;
 
@@ -522,7 +524,6 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 		pm_runtime_put_sync(&pdev->dev);
 		dp->plugged = false;
 	}
-	dp->sink_ready = false;
 
 	return 0;
 }
@@ -938,6 +939,9 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
 	dp = to_dp_bridge(bridge)->msm_dp_display;
 
 	priv = container_of(dp, struct msm_dp_display_private, msm_dp_display);
+
+	/* see msm_dp_bridge_hpd_notify() */
+	WRITE_ONCE(priv->detect_task, current);
 
 	guard(mutex)(&priv->plugged_lock);
 	ret = pm_runtime_resume_and_get(&dp->pdev->dev);
@@ -1585,7 +1589,18 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
 	u32 hpd_link_status = 0;
 
-	msm_dp_aux_set_ext_hpd(dp->aux, status == connector_status_connected);
+	/*
+	 * drm_bridge_connector_detect() passes the result of detect on to
+	 * hpd_notify: only take the HPD level from the HPD source, so that a
+	 * detect that failed is retried by the next one.
+	 */
+	if (READ_ONCE(dp->detect_task) == current)
+		WRITE_ONCE(dp->detect_task, NULL);
+	else
+		msm_dp_aux_set_ext_hpd(dp->aux, status == connector_status_connected);
+
+	if (status != connector_status_connected)
+		dp->sink_ready = false;
 
 	if (pm_runtime_resume_and_get(&msm_dp_display->pdev->dev)) {
 		DRM_ERROR("failed to pm_runtime_resume\n");

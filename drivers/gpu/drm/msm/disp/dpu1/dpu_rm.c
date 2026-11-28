@@ -270,6 +270,26 @@ static bool _dpu_rm_has_pp_without_fixed_dsc(struct dpu_rm *rm)
 	return false;
 }
 
+/**
+ * dpu_rm_keep_dsc_pps - Whether a CRTC is kept off the PINGPONGs of
+ *	hard-wired DSCs
+ * @rm: DPU Resource Manager handle
+ * @top: topology of the CRTC
+ *
+ * A DSC display can only use the PINGPONGs of hard-wired DSCs, so a display
+ * without DSC leaves those free when there are others. The mixers left to it
+ * may have no DSPP: its colour management is then ignored rather than
+ * refused.
+ *
+ * Return: true if the CRTC uses other PINGPONGs and its DSPPs are optional.
+ */
+bool dpu_rm_keep_dsc_pps(struct dpu_rm *rm,
+			 const struct msm_display_topology *top)
+{
+	return !top->num_dsc && rm->has_dsc_display &&
+	       _dpu_rm_has_fixed_dsc(rm) && _dpu_rm_has_pp_without_fixed_dsc(rm);
+}
+
 static int _dpu_rm_reserve_cwb_mux_and_pingpongs(struct dpu_rm *rm,
 						 struct dpu_global_state *global_state,
 						 uint32_t crtc_id,
@@ -338,7 +358,8 @@ static int _dpu_rm_reserve_cwb_mux_and_pingpongs(struct dpu_rm *rm,
  * @dspp_idx: output parameter, index of dspp block attached to the layer
  *      mixer in rm->dspp_blks[], or -1 if none is used.
  * @topology:  selected topology for the display
- * @keep_dsc_pps: reject the mixer if its pingpong has a hard-wired DSC
+ * @keep_dsc_pps: reject the mixer if its pingpong has a hard-wired DSC, and
+ *      accept it without DSPP, see dpu_rm_keep_dsc_pps()
  * Return: true if lm matches all requirements, false otherwise
  */
 static bool _dpu_rm_check_lm_and_get_connected_blks(struct dpu_rm *rm,
@@ -379,10 +400,6 @@ static bool _dpu_rm_check_lm_and_get_connected_blks(struct dpu_rm *rm,
 
 	idx = lm_cfg->dspp - DSPP_0;
 	if (idx < 0 || idx >= ARRAY_SIZE(rm->dspp_blks) || !rm->dspp_blks[idx]) {
-		/*
-		 * The mixers left to a display without DSC may have no DSPP:
-		 * its colour management is then ignored rather than refused.
-		 */
 		if (keep_dsc_pps)
 			return true;
 
@@ -416,13 +433,7 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
 		return -EINVAL;
 	}
 
-	/*
-	 * A DSC display can only use the PINGPONGs of hard-wired DSCs, so a
-	 * display without DSC leaves those free when there are others.
-	 */
-	keep_dsc_pps = !topology->num_dsc && rm->has_dsc_display &&
-		       _dpu_rm_has_fixed_dsc(rm) &&
-		       _dpu_rm_has_pp_without_fixed_dsc(rm);
+	keep_dsc_pps = dpu_rm_keep_dsc_pps(rm, topology);
 
 	/* Find a primary mixer */
 	for (i = 0; i < ARRAY_SIZE(rm->mixer_blks) &&
